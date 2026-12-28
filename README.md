@@ -84,10 +84,20 @@ Modern browsers require **HTTPS** to register Service Workers and deliver Web Pu
 Put Rookery behind your reverse proxy of choice (Traefik, Caddy, Nginx Proxy Manager, or Cloudflare Tunnel) forwarding to port `8000`, and ensure `APP_URL` matches the exact `https://...` address.
 
 Once reachable over HTTPS:
-1. Open your Rookery URL in Chrome on Android (or desktop Chrome/Edge/Firefox).
+
+### Android (Chrome / Edge / Firefox)
+1. Open your Rookery URL in Chrome on Android.
 2. Tap **Install app** / **Add to Home screen**.
-3. Open the installed app, go to **Preferences → Push notifications**, and click **Enable push on this device**.
+3. Open the installed app, go to **Preferences → Push notifications**, and click **Enable on this device**.
 4. Click **Send test push** to confirm delivery.
+
+### iPhone / iPad (iOS 16.4+)
+Apple requires Web Push apps to be installed to the Home Screen first — regular Safari tabs will not prompt for notification permissions.
+1. Open your Rookery HTTPS URL in **Safari** on iPhone or iPad.
+2. Tap the **Share** button (square with arrow) → **Add to Home Screen** → **Add**.
+3. Launch **Rookery** from your Home Screen icon (do not stay in Safari).
+4. Go to **Preferences → Push notifications**, tap **Enable on this device**, and allow notifications when prompted.
+5. Tap **Send test push** to verify delivery.
 
 ---
 

@@ -17,7 +17,7 @@ self.addEventListener('push', (event) => {
     channel_slug: 'general',
     channel_name: 'General',
     url: '/',
-    tag: 'wt-alert',
+    tag: 'rookery-alert',
   };
 
   if (event.data) {
@@ -56,7 +56,7 @@ self.addEventListener('push', (event) => {
       body: `#${payload.channel_name || payload.channel_slug} · ${payload.body}`,
       icon: '/icons/icon-192x192.png',
       badge: '/icons/badge-96x96.png',
-      tag: payload.tag || `wt-alert-${payload.id}`,
+      tag: payload.tag || `rookery-alert-${payload.id}`,
       renotify: isCritical,
       requireInteraction: isCritical,
       vibrate,

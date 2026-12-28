@@ -18,9 +18,23 @@ export const PreferencesView: React.FC<Props> = ({
   onRefreshChannels,
   notify,
 }) => {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isIOS = /iPad|iPhone|iPod/.test(ua);
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(display-mode: standalone)').matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true);
+  const defaultDeviceLabel = /iPad/.test(ua)
+    ? 'iPad'
+    : /iPhone|iPod/.test(ua)
+      ? 'iPhone'
+      : /Android/.test(ua)
+        ? 'Android phone'
+        : 'Desktop';
+
   const [subs, setSubs] = useState<PushSubscriptionItem[]>([]);
   const [ignoredRules, setIgnoredRules] = useState<IgnoredRule[]>([]);
-  const [deviceLabel, setDeviceLabel] = useState('Android phone');
+  const [deviceLabel, setDeviceLabel] = useState(defaultDeviceLabel);
   const [signalNumber, setSignalNumber] = useState(user.signal_number || '');
   const [quietEnabled, setQuietEnabled] = useState(user.quiet_enabled);
   const [quietStart, setQuietStart] = useState(user.quiet_start || '22:00');
@@ -69,7 +83,11 @@ export const PreferencesView: React.FC<Props> = ({
 
   const enablePush = async () => {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-      notify('Push notifications are not supported in this browser', true);
+      if (isIOS && !isStandalone) {
+        notify('Tap Share → Add to Home Screen in Safari, then open Rookery from your Home Screen to enable push', true);
+      } else {
+        notify('Push notifications are not supported in this browser', true);
+      }
       return;
     }
     setPushBusy(true);
@@ -179,7 +197,7 @@ export const PreferencesView: React.FC<Props> = ({
       <section className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <h2 className="text-sm font-medium text-[#EDEDED]">Android push notifications</h2>
+            <h2 className="text-sm font-medium text-[#EDEDED]">Push notifications</h2>
             <p className="text-[13px] text-[#71717A] mt-1">
               Install Rookery to your home screen, then enable push to receive alerts when closed
             </p>
@@ -190,6 +208,12 @@ export const PreferencesView: React.FC<Props> = ({
             </span>
           )}
         </div>
+
+        {isIOS && !isStandalone && (
+          <p className="text-xs text-[#A1A1A6] bg-black/50 border border-white/[0.08] rounded-lg px-3 py-2.5">
+            On iPhone/iPad (iOS 16.4+), tap <strong className="text-[#EDEDED]">Share → Add to Home Screen</strong> in Safari, then open Rookery from your Home Screen to enable push notifications.
+          </p>
+        )}
 
         <div className="flex flex-wrap gap-2">
           <input

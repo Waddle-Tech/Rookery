@@ -469,7 +469,7 @@ async def dispatch_alert_notifications(
         "channel_slug": channel["slug"],
         "channel_name": channel["name"],
         "url": alert.get("url") or f"/?channel={channel['slug']}",
-        "tag": alert.get("external_key") or f"wt-alert-{alert['id']}",
+        "tag": alert.get("external_key") or f"rookery-alert-{alert['id']}",
     }
     sent, _ = await send_webpush_to_subscriptions(target_push_subs, push_payload)
 
