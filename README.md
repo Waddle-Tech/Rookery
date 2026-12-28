@@ -60,6 +60,27 @@ docker run -d \
 | `-e TZ` | Timezone used for Quiet Hours (e.g., `America/Denver`) |
 | `--env-file .env` | Optional: load SMS / Signal settings from a local `.env` file |
 
+With an existing **Traefik** reverse proxy (replace `proxy` with your Traefik Docker network name):
+
+```bash
+docker run -d \
+  --name rookery \
+  --restart unless-stopped \
+  --network proxy \
+  -v rookery-data:/data \
+  -e APP_URL=https://alerts.yourdomain.com \
+  -e ADMIN_USERNAME=admin \
+  -e ADMIN_PASSWORD=your-strong-password \
+  -e TZ=UTC \
+  -l "traefik.enable=true" \
+  -l "traefik.http.routers.rookery.entrypoints=websecure" \
+  -l "traefik.http.routers.rookery.rule=Host(\`alerts.yourdomain.com\`)" \
+  -l "traefik.http.routers.rookery.tls=true" \
+  -l "traefik.http.routers.rookery.tls.certresolver=letsencrypt" \
+  -l "traefik.http.services.rookery.loadbalancer.server.port=8000" \
+  ghcr.io/waddle-tech/rookery:latest
+```
+
 ### Option B — Docker Compose
 
 Minimal copy-pasteable `docker-compose.yml`:
@@ -82,22 +103,38 @@ services:
       - ADMIN_PASSWORD=your-strong-password
     volumes:
       - ./data:/data
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.rookery.entrypoints=websecure"
+      - "traefik.http.routers.rookery.rule=Host(`alerts.yourdomain.com`)"
+      - "traefik.http.routers.rookery.tls=true"
+      - "traefik.http.routers.rookery.tls.certresolver=letsencrypt"
+      - "traefik.http.services.rookery.loadbalancer.server.port=8000"
 
-  # Optional built-in HTTPS reverse proxy (enable with: docker compose --profile proxy up -d)
-  caddy:
-    image: caddy:2-alpine
+  # Optional built-in Traefik HTTPS reverse proxy (enable with: docker compose --profile proxy up -d)
+  traefik:
+    image: traefik:v3.2
     container_name: rookery-proxy
     restart: unless-stopped
     profiles:
       - proxy
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge=true"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+      - "--certificatesresolvers.letsencrypt.acme.email=you@yourdomain.com"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
     ports:
       - "80:80"
       - "443:443"
-      - "443:443/udp"
-    command: ["caddy", "reverse-proxy", "--from", "alerts.yourdomain.com", "--to", "rookery:8000"]
     volumes:
-      - ./data/caddy/data:/data
-      - ./data/caddy/config:/config
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./data/traefik:/letsencrypt
     depends_on:
       - rookery
 ```
@@ -138,13 +175,13 @@ Put Rookery behind a reverse proxy forwarding to port `8000`, and set **`APP_URL
 
 ### Reverse Proxy Examples
 
-#### Built-in Caddy proxy (included in `docker-compose.yml`)
-Set `APP_DOMAIN=alerts.yourdomain.com` and `APP_URL=https://alerts.yourdomain.com` in `.env`, ensure ports `80` and `443` point to your host, then run:
+#### Built-in Traefik proxy (included in `docker-compose.yml`)
+Set `APP_DOMAIN=alerts.yourdomain.com`, `ACME_EMAIL=you@yourdomain.com`, and `APP_URL=https://alerts.yourdomain.com` in `.env`, ensure ports `80` and `443` point to your host, then run:
 ```bash
 docker compose --profile proxy up -d
 ```
 
-#### External Caddy (automatic HTTPS & SSE)
+#### Caddy (external — automatic HTTPS & SSE)
 ```caddyfile
 alerts.yourdomain.com {
     reverse_proxy rookery:8000
