@@ -39,8 +39,8 @@
 
 ```bash
 mkdir rookery && cd rookery
-curl -fsSL https://raw.githubusercontent.com/Wheeler-Colton/Rookery/main/docker-compose.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/Wheeler-Colton/Rookery/main/.env.example -o .env
+curl -fsSL https://raw.githubusercontent.com/Waddle-Tech/Rookery/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/Waddle-Tech/Rookery/main/.env.example -o .env
 chmod 600 .env
 ```
 
@@ -276,7 +276,7 @@ Open **Admin → Branding** to customize your instance without editing files:
 ## Building From Source
 
 ```bash
-git clone https://github.com/Wheeler-Colton/Rookery.git
+git clone https://github.com/Waddle-Tech/Rookery.git
 cd Rookery
 docker build -t rookery:local .
 ```

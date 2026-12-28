@@ -1,6 +1,6 @@
 services:
   rookery:
-    image: ghcr.io/wheeler-colton/rookery:latest
+    image: ghcr.io/waddle-tech/rookery:latest
     container_name: rookery
     restart: unless-stopped
     security_opt:
