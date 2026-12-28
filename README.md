@@ -406,18 +406,77 @@ Supported placeholders: `{severity}`, `{channel}`, `{source}`, `{title}`, `{mess
 
 ## Optional Signal Backup
 
-Rookery includes an optional `signal-cli-rest-api` sidecar behind the `signal` Compose profile:
+Rookery includes an optional `signal-cli-rest-api` sidecar behind the `signal` Compose profile so you can receive free backup alerts in the **Signal** app.
 
-```bash
-docker compose --profile signal up -d
-```
+> **Prerequisite:** Signal requires a **dedicated sender phone number** (for example, a free Google Voice number or spare VoIP/SIM line) separate from your personal cell. Use E.164 format (e.g., `+15550001111`) for all Signal numbers.
 
-1. Register and verify a dedicated sender number via the `rookery-signal` API (e.g., `/v1/register/<number>` and `/v1/register/<number>/verify/<code>`).
-2. Set `SIGNAL_SENDER_NUMBER` in `.env` (or **Admin → Delivery**).
-3. Enable **Signal backup delivery** in **Admin → Delivery** and choose your mode (`fallback`, `critical_only`, or `all`).
-4. Add each user's recipient Signal number under **Preferences**.
+### Part 1 — Server / Service Setup
 
-*(Note: When `signal_mode` is set to `fallback`, only channels with **Signal backup** checked in **Admin → Channels** escalate to Signal.)*
+1. **Create the data directory with the right permissions** (`signal-cli-rest-api` runs as UID `1000`):
+   ```bash
+   mkdir -p ./data/signal
+   sudo chown -R 1000:1000 ./data/signal
+   ```
+   *(Do not add `no-new-privileges:true` to `signal-api` — its `s6-overlay` init requires it off. The provided `docker-compose.yml` is already configured properly.)*
+
+2. **Start the Signal sidecar and verify it is reachable:**
+   ```bash
+   docker compose --profile signal up -d
+   docker exec rookery python3 -c "import urllib.request; print(urllib.request.urlopen('http://signal-api:8080/v1/about').read().decode())"
+   ```
+
+3. **Generate a Signal registration captcha:**
+   - Open `https://signalcaptchas.org/registration/generate.html` in a desktop browser.
+   - Solve the captcha, then **right-click "Open Signal" → Copy link address** to copy the `signalcaptcha://...` link.
+
+4. **Register your dedicated sender number** (executed through `rookery` on the internal Docker network so `signal-api` never needs a public port):
+   ```bash
+   docker exec rookery python3 -c "import json,urllib.request; req=urllib.request.Request('http://signal-api:8080/v1/register/+15550001111', data=json.dumps({'captcha':'PASTE_SIGNALCAPTCHA_HERE','use_voice':False}).encode(), headers={'Content-Type':'application/json'}); print(urllib.request.urlopen(req).status)"
+   ```
+   *(Expected: `201`. If the SMS code never arrives on a VoIP number, retry with `'use_voice': True` to receive a voice call.)*
+
+5. **Verify the sender number** with the 6-digit code you received:
+   ```bash
+   docker exec rookery python3 -c "import urllib.request; req=urllib.request.Request('http://signal-api:8080/v1/register/+15550001111/verify/123456', method='POST'); print(urllib.request.urlopen(req).status)"
+   ```
+   *(Expected: `201`.)*
+
+6. **Set a friendly sender display name (recommended):**
+   ```bash
+   docker exec rookery python3 -c "import json,urllib.request; req=urllib.request.Request('http://signal-api:8080/v1/profiles/+15550001111', data=json.dumps({'name':'Rookery Alerts'}).encode(), headers={'Content-Type':'application/json'}, method='PUT'); print(urllib.request.urlopen(req).status)"
+   ```
+   *(Expected: `204`.)*
+
+7. **Enable Signal in Rookery:**
+   - Go to **Admin → Delivery**.
+   - Check **Enable Signal backup delivery**.
+   - Set **Signal API URL** to `http://signal-api:8080`.
+   - Set **Signal sender number** to `+15550001111`.
+   - Choose your **Signal backup mode** (`fallback`, `critical_only`, or `all`).
+   - Click **Save settings**.
+   - *(If using `fallback` mode, open **Admin → Channels** and check **Signal backup** on the channels you want to escalate.)*
+
+### Part 2 — Phone Setup (Recipient)
+
+1. Install **Signal** on your iPhone or Android and register your **personal** phone number (e.g., `+15550002222`).
+2. In Rookery, open **Preferences**, enter `+15550002222` in **Signal phone number**, and click **Save preferences**.
+3. Go to **Admin → Delivery**, enter `+15550002222` next to **Send test Signal**, and click **Send test Signal**.
+4. When the test message arrives in Signal on your phone:
+   - **Accept** the message request.
+   - **Save** the sender number as a contact (e.g., **Rookery Alerts**).
+   - **Send a quick reply** (like `"hi"`). Two-way messaging establishes trust with Signal and sharply reduces future rate limits.
+
+### Troubleshooting: HTTP `429` Rate-Limit Challenge
+
+Brand-new VoIP sender numbers can occasionally trigger a temporary Signal rate limit (`HTTP 429`) with a `challenge_tokens` array:
+
+1. Open `https://signalcaptchas.org/challenge/generate.html`, solve the captcha, and copy the `signalcaptcha://...` link.
+2. Submit it along with the token from the error:
+   ```bash
+   docker exec rookery python3 -c "import json,urllib.request; req=urllib.request.Request('http://signal-api:8080/v1/accounts/+15550001111/rate-limit-challenge', data=json.dumps({'challenge_token':'PASTE_CHALLENGE_TOKEN','captcha':'PASTE_SIGNALCAPTCHA_HERE'}).encode(), headers={'Content-Type':'application/json'}); print(urllib.request.urlopen(req).status)"
+   ```
+   *(Expected: `204`.)*
+3. Re-send the test message from **Admin → Delivery**, then reply once from your phone.
 
 ---
 
