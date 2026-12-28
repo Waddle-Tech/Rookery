@@ -110,7 +110,7 @@ export const PreferencesView: React.FC<Props> = ({
         body: JSON.stringify({
           endpoint: json.endpoint,
           keys: json.keys,
-          device_label: deviceLabel || 'Android device',
+          device_label: deviceLabel || 'Device',
         }),
       });
       notify('Push enabled on this device');

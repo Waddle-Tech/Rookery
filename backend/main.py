@@ -144,7 +144,7 @@ class UserChannelPrefBody(BaseModel):
 class PushSubscribeBody(BaseModel):
     endpoint: str
     keys: dict[str, str]
-    device_label: str = "Android Device"
+    device_label: str = "Device"
 
 
 class AdminUserCreateBody(BaseModel):
@@ -751,7 +751,7 @@ async def test_push(user: dict[str, Any] = Depends(get_current_user)) -> dict[st
         {
             "id": 0,
             "title": "Rookery push check",
-            "body": "Android Web Push delivery is active on this device",
+            "body": "Web Push delivery is active on this device",
             "severity": "info",
             "status": "firing",
             "channel_slug": "general",
