@@ -20,6 +20,7 @@ export const PreferencesView: React.FC<Props> = ({
 }) => {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const isIOS = /iPad|iPhone|iPod/.test(ua);
+  const isIOSNonSafari = isIOS && /FxiOS|CriOS|EdgiOS|OPiOS/.test(ua);
   const isStandalone =
     typeof window !== 'undefined' &&
     (window.matchMedia('(display-mode: standalone)').matches ||
@@ -83,7 +84,9 @@ export const PreferencesView: React.FC<Props> = ({
 
   const enablePush = async () => {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-      if (isIOS && !isStandalone) {
+      if (isIOSNonSafari) {
+        notify('Open Rookery in Safari on iOS, tap Share → Add to Home Screen, then enable push from the Home Screen icon', true);
+      } else if (isIOS && !isStandalone) {
         notify('Tap Share → Add to Home Screen in Safari, then open Rookery from your Home Screen to enable push', true);
       } else {
         notify('Push notifications are not supported in this browser', true);
@@ -211,7 +214,15 @@ export const PreferencesView: React.FC<Props> = ({
 
         {isIOS && !isStandalone && (
           <p className="text-xs text-[#A1A1A6] bg-black/50 border border-white/[0.08] rounded-lg px-3 py-2.5">
-            On iPhone/iPad (iOS 16.4+), tap <strong className="text-[#EDEDED]">Share → Add to Home Screen</strong> in Safari, then open Rookery from your Home Screen to enable push notifications.
+            {isIOSNonSafari ? (
+              <>
+                On iPhone/iPad, Apple requires <strong className="text-[#EDEDED]">Safari</strong> for Web Push (third-party browsers like Firefox for iOS cannot install push PWAs). Open this URL in Safari, tap <strong className="text-[#EDEDED]">Share → Add to Home Screen</strong>, then launch Rookery from your Home Screen.
+              </>
+            ) : (
+              <>
+                On iPhone/iPad (iOS 16.4+), tap <strong className="text-[#EDEDED]">Share → Add to Home Screen</strong> in Safari, then open Rookery from your Home Screen to enable push notifications.
+              </>
+            )}
           </p>
         )}
 

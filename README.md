@@ -101,6 +101,9 @@ services:
       - VAPID_SUBJECT=mailto:you@yourdomain.com
       - ADMIN_USERNAME=admin
       - ADMIN_PASSWORD=your-strong-password
+      # Optional Signal backup (enable with: docker compose --profile signal up -d)
+      - SIGNAL_API_URL=http://signal-api:8080
+      - SIGNAL_SENDER_NUMBER=
     volumes:
       - ./data:/data
     labels:
@@ -137,6 +140,19 @@ services:
       - ./data/traefik:/letsencrypt
     depends_on:
       - rookery
+
+  # Optional Signal backup sidecar (enable with: docker compose --profile signal up -d)
+  signal-api:
+    image: bbernhard/signal-cli-rest-api:latest
+    container_name: rookery-signal
+    restart: unless-stopped
+    profiles:
+      - signal
+    environment:
+      - MODE=json-rpc
+      - TZ=UTC
+    volumes:
+      - ./data/signal:/home/.local/share/signal-cli
 ```
 
 Or download the full `docker-compose.yml` + `.env.example` (includes optional SMS and Signal backup variables):
@@ -248,12 +264,15 @@ Once reachable over HTTPS:
 4. Click **Send test push** to confirm delivery.
 
 ### iPhone / iPad (iOS 16.4+)
-Apple requires Web Push apps to be installed to the Home Screen first — regular Safari tabs will not prompt for notification permissions.
+**Safari is required on iOS** — Apple blocks third-party browsers (such as Firefox, Chrome, or Edge for iOS) from installing Web Push PWAs.
 1. Open your Rookery HTTPS URL in **Safari** on iPhone or iPad.
 2. Tap the **Share** button (square with arrow) → **Add to Home Screen** → **Add**.
 3. Launch **Rookery** from your Home Screen icon (do not stay in Safari).
 4. Go to **Preferences → Push notifications**, tap **Enable on this device**, and allow notifications when prompted.
 5. Tap **Send test push** to verify delivery.
+
+### Desktop (Firefox / Chrome / Edge)
+Open your Rookery HTTPS URL (or `http://localhost:8000`), go to **Preferences → Push notifications**, and click **Enable on this device**. No Home Screen install is required. *(Note: Firefox Private Browsing blocks Web Push by design.)*
 
 ---
 
