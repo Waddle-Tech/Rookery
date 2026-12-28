@@ -116,7 +116,67 @@ Open `APP_URL` in your browser and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWO
 
 Modern browsers require **HTTPS** to register Service Workers and deliver Web Push notifications (`http://localhost:8000` also works for local testing).
 
-Put Rookery behind your reverse proxy of choice (Traefik, Caddy, Nginx Proxy Manager, or Cloudflare Tunnel) forwarding to port `8000`, and ensure `APP_URL` matches the exact `https://...` address.
+Put Rookery behind a reverse proxy forwarding to port `8000`, and set **`APP_URL=https://alerts.yourdomain.com`** in `.env` so `Secure` session cookies and notification links match your HTTPS URL.
+
+### Reverse Proxy Examples
+
+#### Caddy (simplest — automatic HTTPS & SSE)
+```caddyfile
+alerts.yourdomain.com {
+    reverse_proxy rookery:8000
+}
+```
+*(Replace `rookery:8000` with `127.0.0.1:8000` if Caddy runs on the host outside Docker.)*
+
+#### Nginx
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name alerts.yourdomain.com;
+
+    ssl_certificate     /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+
+        # Required for live Server-Sent Events (/api/v1/stream)
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+#### Nginx Proxy Manager (UI)
+- **Domain Names:** `alerts.yourdomain.com`
+- **Scheme / Forward Host / Port:** `http` / `rookery` (or your host IP) / `8000`
+- **SSL tab:** Request a Let's Encrypt cert and enable **Force SSL**
+- **Advanced tab:** add `proxy_buffering off;` so live SSE updates don't stall
+
+#### Traefik (Docker labels)
+Add these labels under `services.rookery` (with Rookery attached to your Traefik `proxy` network):
+```yaml
+labels:
+  - "traefik.enable=true"
+  - "traefik.http.routers.rookery.entrypoints=https"
+  - "traefik.http.routers.rookery.rule=Host(`alerts.yourdomain.com`)"
+  - "traefik.http.routers.rookery.tls=true"
+  - "traefik.http.routers.rookery.tls.certresolver=letsencrypt"
+  - "traefik.http.services.rookery.loadbalancer.server.port=8000"
+```
+
+#### Cloudflare Tunnel
+1. In **Zero Trust → Networks → Tunnels**, add a **Public Hostname**: `alerts.yourdomain.com`.
+2. Set **Service** to `HTTP` → `rookery:8000` (or `http://HOST_IP:8000`).
+3. Ensure `APP_URL=https://alerts.yourdomain.com` is set in Rookery's `.env`.
+
+> **Tip:** If you use **CrowdSec** or a WAF in front of Rookery, whitelist your internal Docker/LAN subnet so webhook callers (like Uptime Kuma or Alertmanager) aren't accidentally rate-limited.
 
 Once reachable over HTTPS:
 
