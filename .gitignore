@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / Vite
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Local runtime / secrets
+.env
+data/
+*.db
+*.db-wal
+*.db-shm
+vapid.json
+jwt.secret
+
+# OS
+.DS_Store

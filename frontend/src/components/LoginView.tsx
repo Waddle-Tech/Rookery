@@ -1,0 +1,105 @@
+import React, { useState } from 'react';
+import { api } from '../api';
+import type { BrandConfig, User } from '../types';
+import { ArrowRight } from 'lucide-react';
+
+interface Props {
+  brand: BrandConfig;
+  onLogin: (user: User) => void;
+}
+
+export const LoginView: React.FC<Props> = ({ brand, onLogin }) => {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const res = await api<{ user: User }>('/api/v1/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      onLogin(res.user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign in failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-dvh flex flex-col items-center justify-center p-6" style={{ backgroundColor: 'var(--wt-bg)' }}>
+      <div className="w-full max-w-sm">
+        <div className="flex flex-col items-center mb-8">
+          <img
+            src={brand.logo_url || '/icons/icon-192x192.png'}
+            alt={brand.app_name}
+            className="w-16 h-16 rounded-xl mb-4 border border-white/[0.08] object-contain"
+          />
+          <h1 className="text-2xl font-semibold tracking-tight text-[#EDEDED]">
+            {brand.app_name}
+          </h1>
+          <p className="text-[13px] text-[#71717A] mt-2 text-center">
+            {brand.app_tagline}
+          </p>
+        </div>
+
+        <form
+          onSubmit={submit}
+          className="border border-white/[0.08] rounded-2xl p-6 space-y-4"
+          style={{ backgroundColor: 'var(--wt-card)' }}
+        >
+          <div>
+            <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+              Username
+            </label>
+            <input
+              type="text"
+              autoComplete="username"
+              required
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="admin"
+              className="w-full h-10 bg-black border border-white/[0.08] rounded-lg px-3 text-sm text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00] transition-colors duration-150"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+              Password
+            </label>
+            <input
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Password"
+              className="w-full h-10 bg-black border border-white/[0.08] rounded-lg px-3 text-sm text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00] transition-colors duration-150"
+            />
+          </div>
+
+          {error && (
+            <div className="text-xs text-[#E5484D] bg-[#E5484D]/10 border border-[#E5484D]/25 rounded-lg px-3 py-2">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full h-10 hover:opacity-90 disabled:opacity-60 text-black font-medium rounded-lg text-sm flex items-center justify-center gap-2 transition-opacity duration-150 active:scale-[0.98] cursor-pointer"
+            style={{ backgroundColor: 'var(--wt-accent)' }}
+          >
+            {busy ? 'Signing in' : 'Sign in'}
+            <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};

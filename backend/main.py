@@ -1,0 +1,1286 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from adapters import ADAPTERS
+from auth import (
+    authenticate_source,
+    check_login_rate_limit,
+    create_session_token,
+    generate_source_token,
+    get_current_user,
+    hash_password,
+    require_admin,
+    verify_password,
+)
+from config import (
+    COOKIE_MAX_AGE,
+    COOKIE_NAME,
+    COOKIE_SECURE,
+    DATA_DIR,
+    SMS_API_TOKEN,
+    SMS_API_URL,
+    SMS_BASIC_PASS,
+    SMS_CLIENT_ID,
+    SMS_CLIENT_SECRET,
+    SMS_FROM_NUMBER,
+    SMS_SCOPE,
+    SMS_TOKEN_URL,
+    SMS_TO_NUMBER,
+    SMS_TWILIO_TOKEN,
+)
+from db import (
+    FETCH_ALERT_SQL,
+    db_conn,
+    get_settings,
+    init_db,
+    serialize_alert,
+    serialize_user,
+    utc_now_iso,
+)
+from delivery import (
+    dispatch_alert_notifications,
+    get_channel_user_ids,
+    ingest_alert,
+    is_ignored_alert,
+    prune_old_alerts,
+    reset_sms_token_cache,
+    send_signal_message,
+    send_sms,
+    send_webpush_to_subscriptions,
+    sse_hub,
+)
+from vapid import get_vapid_public_key
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("rookery")
+
+STATIC_DIR = Path(__file__).parent / "static"
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+LOGO_MIME_EXT = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/svg+xml": "svg",
+}
+LOGO_EXT_MIME = {ext: mime for mime, ext in LOGO_MIME_EXT.items()}
+MAX_LOGO_BYTES = 2 * 1024 * 1024
+
+
+def _find_brand_logo() -> Path | None:
+    for ext in ("png", "jpg", "webp", "svg"):
+        p = DATA_DIR / f"brand_logo.{ext}"
+        if p.is_file():
+            return p
+    return None
+
+
+def _clear_brand_logos() -> None:
+    for ext in ("png", "jpg", "webp", "svg"):
+        p = DATA_DIR / f"brand_logo.{ext}"
+        if p.exists():
+            p.unlink()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    generated_pw = init_db()
+    if generated_pw:
+        logger.warning("===================================================")
+        logger.warning("BOOTSTRAPPED ADMIN USER CREATED — SAVE THIS NOW:")
+        logger.warning("  Username: see ADMIN_USERNAME (default: admin)")
+        logger.warning("  Password: %s", generated_pw)
+        logger.warning("===================================================")
+    get_vapid_public_key()
+    prune_old_alerts()
+    yield
+
+
+app = FastAPI(title="Rookery", version="1.0.0", lifespan=lifespan)
+
+
+# --- Pydantic Models ---
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+
+
+class PasswordChangeBody(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8)
+
+
+class UserPrefsBody(BaseModel):
+    signal_number: str | None = None
+    quiet_enabled: bool | None = None
+    quiet_start: str | None = None
+    quiet_end: str | None = None
+    quiet_allow_critical: bool | None = None
+
+
+class UserChannelPrefBody(BaseModel):
+    subscribed: bool | None = None
+    min_severity: str | None = None
+    mute_minutes: int | None = None  # 0 clears mute, >0 mutes from now
+
+
+class PushSubscribeBody(BaseModel):
+    endpoint: str
+    keys: dict[str, str]
+    device_label: str = "Android Device"
+
+
+class AdminUserCreateBody(BaseModel):
+    username: str = Field(min_length=2, max_length=40)
+    display_name: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=8)
+    role: str = "member"
+    signal_number: str = ""
+    channel_ids: list[int] | None = None
+
+
+class AdminUserChannelsBody(BaseModel):
+    channel_ids: list[int]
+
+
+class ChannelCreateBody(BaseModel):
+    slug: str
+    name: str
+    color: str = "#FF6B00"
+    description: str = ""
+    signal_fallback: bool = False
+
+
+class ChannelUpdateBody(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=40)
+    description: str | None = Field(default=None, max_length=200)
+    color: str | None = None
+    signal_fallback: bool | None = None
+
+
+class SourceCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    adapter: str = "generic"
+    default_channel_id: int | None = None
+
+
+class SettingsUpdateBody(BaseModel):
+    signal_enabled: str | None = None
+    signal_api_url: str | None = None
+    signal_sender_number: str | None = None
+    signal_mode: str | None = None
+    sms_enabled: str | None = None
+    sms_provider: str | None = None
+    sms_auth_type: str | None = None
+    sms_api_url: str | None = None
+    sms_token_url: str | None = None
+    sms_client_id: str | None = None
+    sms_scope: str | None = None
+    sms_basic_user: str | None = None
+    sms_from_number: str | None = None
+    sms_to_number: str | None = None
+    sms_payload_template: str | None = None
+    sms_twilio_sid: str | None = None
+    sms_mode: str | None = None
+    message_template: str | None = None
+    dedup_window_sec: str | None = None
+    retention_days: str | None = None
+    app_name: str | None = None
+    app_tagline: str | None = None
+    accent_color: str | None = None
+    bg_color: str | None = None
+    card_color: str | None = None
+
+
+class SignalTestBody(BaseModel):
+    recipient: str | None = None
+    message: str = "Rookery test message via Signal backup channel"
+
+
+class TestAlertBody(BaseModel):
+    channel_slug: str = "general"
+    severity: str = "warn"
+    title: str = "Rookery test notification"
+    message: str = "Live feed, SSE stream, and Web Push routing check"
+
+
+# --- Helpers ---
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+async def _transition_alert(alert_id: int, new_status: str, user: dict[str, Any]) -> dict[str, Any]:
+    with db_conn() as conn:
+        row = conn.execute("SELECT id, channel_id FROM alerts WHERE id = ?", (alert_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Alert not found")
+        if user["role"] != "admin":
+            allowed = conn.execute(
+                "SELECT 1 FROM user_channels WHERE user_id = ? AND channel_id = ?",
+                (user["id"], row["channel_id"]),
+            ).fetchone()
+            if not allowed:
+                raise HTTPException(status_code=403, detail="No access to this channel")
+        now = utc_now_iso()
+        if new_status == "acked":
+            conn.execute(
+                "UPDATE alerts SET status = 'acked', acked_at = ?, acked_by = ?, updated_at = ? WHERE id = ?",
+                (now, user["username"], now, alert_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE alerts SET status = 'resolved', resolved_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, alert_id),
+            )
+        conn.commit()
+        updated = conn.execute(f"{FETCH_ALERT_SQL} WHERE a.id = ?", (alert_id,)).fetchone()
+        data = serialize_alert(updated)
+    await sse_hub.broadcast("alert_update", data, allowed_user_ids=get_channel_user_ids(row["channel_id"]))
+    return {"alert": data}
+
+
+# --- Health ---
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {"status": "ok", "service": "rookery", "version": "1.0.0"}
+
+
+# --- Auth ---
+
+@app.post("/api/v1/auth/login")
+def login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
+    ip = _client_ip(request)
+    check_login_rate_limit(ip)
+    uname = body.username.strip().lower()
+    with db_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE username = ?", (uname,)).fetchone()
+        if not row or not verify_password(row["password_hash"], body.password):
+            logger.warning("Failed login for user=%r from ip=%s", uname, ip)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
+        token = create_session_token(row["id"], row["username"], row["role"], int(row["token_version"]))
+        response.set_cookie(
+            key=COOKIE_NAME,
+            value=token,
+            httponly=True,
+            secure=COOKIE_SECURE,
+            samesite="lax",
+            max_age=COOKIE_MAX_AGE,
+            path="/",
+        )
+        return {"user": serialize_user(row)}
+
+
+@app.post("/api/v1/auth/logout")
+def logout(response: Response) -> dict[str, str]:
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+    )
+    return {"status": "logged_out"}
+
+
+@app.get("/api/v1/auth/me")
+def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return {"user": user}
+
+
+@app.post("/api/v1/auth/password")
+def change_password(
+    body: PasswordChangeBody,
+    response: Response,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, str]:
+    with db_conn() as conn:
+        row = conn.execute("SELECT password_hash, token_version FROM users WHERE id = ?", (user["id"],)).fetchone()
+        if not row or not verify_password(row["password_hash"], body.current_password):
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
+        new_tv = int(row["token_version"]) + 1
+        conn.execute(
+            "UPDATE users SET password_hash = ?, token_version = ? WHERE id = ?",
+            (hash_password(body.new_password), new_tv, user["id"]),
+        )
+        conn.commit()
+    # Issue a fresh cookie for this session so the user stays signed in while old sessions expire
+    token = create_session_token(user["id"], user["username"], user["role"], new_tv)
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        max_age=COOKIE_MAX_AGE,
+        path="/",
+    )
+    return {"status": "updated"}
+
+
+# --- SSE Stream ---
+
+@app.get("/api/v1/stream")
+async def stream(request: Request, user: dict[str, Any] = Depends(get_current_user)):
+    entry = sse_hub.subscribe(user["id"], user["role"])
+    queue = entry[0]
+
+    async def event_gen():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield msg
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            sse_hub.unsubscribe(entry)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# --- Channels & User Preferences ---
+
+@app.get("/api/v1/channels")
+def list_user_channels(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with db_conn() as conn:
+        if user["role"] == "admin":
+            rows = conn.execute(
+                """
+                SELECT c.*,
+                       COALESCE(uc.subscribed, 1) AS subscribed,
+                       COALESCE(uc.min_severity, 'info') AS min_severity,
+                       uc.muted_until,
+                       (SELECT COUNT(*) FROM alerts a WHERE a.channel_id = c.id AND a.status = 'firing') AS firing_count,
+                       (SELECT COUNT(*) FROM alerts a WHERE a.channel_id = c.id) AS total_count
+                FROM channels c
+                LEFT JOIN user_channels uc ON uc.channel_id = c.id AND uc.user_id = ?
+                ORDER BY c.id ASC
+                """,
+                (user["id"],),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT c.*,
+                       uc.subscribed,
+                       uc.min_severity,
+                       uc.muted_until,
+                       (SELECT COUNT(*) FROM alerts a WHERE a.channel_id = c.id AND a.status = 'firing') AS firing_count,
+                       (SELECT COUNT(*) FROM alerts a WHERE a.channel_id = c.id) AS total_count
+                FROM channels c
+                JOIN user_channels uc ON uc.channel_id = c.id AND uc.user_id = ?
+                ORDER BY c.id ASC
+                """,
+                (user["id"],),
+            ).fetchall()
+        channels = [
+            {
+                "id": r["id"],
+                "slug": r["slug"],
+                "name": r["name"],
+                "color": r["color"],
+                "description": r["description"],
+                "signal_fallback": bool(r["signal_fallback"]),
+                "subscribed": bool(r["subscribed"]),
+                "min_severity": r["min_severity"],
+                "muted_until": r["muted_until"],
+                "firing_count": r["firing_count"],
+                "total_count": r["total_count"],
+            }
+            for r in rows
+        ]
+        return {"channels": channels}
+
+
+@app.put("/api/v1/me/preferences")
+def update_my_prefs(body: UserPrefsBody, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    updates: list[str] = []
+    params: list[Any] = []
+    if body.signal_number is not None:
+        updates.append("signal_number = ?")
+        params.append(body.signal_number.strip()[:30])
+    if body.quiet_enabled is not None:
+        updates.append("quiet_enabled = ?")
+        params.append(1 if body.quiet_enabled else 0)
+    if body.quiet_start is not None:
+        qs = body.quiet_start.strip()
+        if not TIME_RE.match(qs):
+            raise HTTPException(status_code=400, detail="quiet_start must be HH:MM (24-hour)")
+        updates.append("quiet_start = ?")
+        params.append(qs)
+    if body.quiet_end is not None:
+        qe = body.quiet_end.strip()
+        if not TIME_RE.match(qe):
+            raise HTTPException(status_code=400, detail="quiet_end must be HH:MM (24-hour)")
+        updates.append("quiet_end = ?")
+        params.append(qe)
+    if body.quiet_allow_critical is not None:
+        updates.append("quiet_allow_critical = ?")
+        params.append(1 if body.quiet_allow_critical else 0)
+
+    with db_conn() as conn:
+        if updates:
+            params.append(user["id"])
+            conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
+            conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
+        return {"user": serialize_user(row)}
+
+
+@app.put("/api/v1/me/channels/{channel_id}")
+def update_my_channel_pref(
+    channel_id: int,
+    body: UserChannelPrefBody,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, str]:
+    with db_conn() as conn:
+        uc = conn.execute(
+            "SELECT * FROM user_channels WHERE user_id = ? AND channel_id = ?",
+            (user["id"], channel_id),
+        ).fetchone()
+        if not uc:
+            if user["role"] == "admin":
+                try:
+                    conn.execute(
+                        "INSERT INTO user_channels (user_id, channel_id, subscribed, min_severity) VALUES (?, ?, 1, 'info')",
+                        (user["id"], channel_id),
+                    )
+                except sqlite3.IntegrityError:
+                    raise HTTPException(status_code=400, detail="Invalid channel_id")
+            else:
+                raise HTTPException(status_code=403, detail="No access to this channel")
+        updates: list[str] = []
+        params: list[Any] = []
+        if body.subscribed is not None:
+            updates.append("subscribed = ?")
+            params.append(1 if body.subscribed else 0)
+        if body.min_severity is not None and body.min_severity in {"info", "warn", "critical"}:
+            updates.append("min_severity = ?")
+            params.append(body.min_severity)
+        if body.mute_minutes is not None:
+            if body.mute_minutes <= 0:
+                updates.append("muted_until = NULL")
+            else:
+                until = (datetime.now(timezone.utc) + timedelta(minutes=body.mute_minutes)).replace(microsecond=0).isoformat()
+                updates.append("muted_until = ?")
+                params.append(until)
+        if updates:
+            params.extend([user["id"], channel_id])
+            conn.execute(
+                f"UPDATE user_channels SET {', '.join(updates)} WHERE user_id = ? AND channel_id = ?",
+                params,
+            )
+            conn.commit()
+        return {"status": "updated"}
+
+
+# --- Alerts Feed & Actions ---
+
+@app.get("/api/v1/alerts")
+def list_alerts(
+    channel: str | None = None,
+    severity: str | None = None,
+    status_filter: str | None = Query(None, alias="status"),
+    q: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with db_conn() as conn:
+        where: list[str] = []
+        params: list[Any] = []
+
+        if user["role"] != "admin":
+            where.append("a.channel_id IN (SELECT channel_id FROM user_channels WHERE user_id = ?)")
+            params.append(user["id"])
+
+        if channel and channel != "all":
+            where.append("c.slug = ?")
+            params.append(channel.strip().lower())
+        if severity and severity in {"info", "warn", "critical"}:
+            where.append("a.severity = ?")
+            params.append(severity)
+        if status_filter == "active":
+            where.append("a.status IN ('firing', 'acked')")
+        elif status_filter and status_filter in {"firing", "acked", "resolved"}:
+            where.append("a.status = ?")
+            params.append(status_filter)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            where.append("(a.title LIKE ? OR a.message LIKE ? OR a.source_name LIKE ?)")
+            params.extend([like, like, like])
+
+        where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+        rows = conn.execute(
+            f"{FETCH_ALERT_SQL} {where_sql} ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        ).fetchall()
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM alerts a JOIN channels c ON c.id = a.channel_id {where_sql}",
+            params,
+        ).fetchone()[0]
+        return {"alerts": [serialize_alert(r) for r in rows], "total": total}
+
+
+@app.post("/api/v1/alerts/{alert_id}/ack")
+async def ack_alert(alert_id: int, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return await _transition_alert(alert_id, "acked", user)
+
+
+@app.post("/api/v1/alerts/{alert_id}/resolve")
+async def resolve_alert(alert_id: int, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return await _transition_alert(alert_id, "resolved", user)
+
+
+@app.post("/api/v1/alerts/{alert_id}/ignore")
+async def ignore_alert(alert_id: int, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, str]:
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT id, channel_id, title, external_key FROM alerts WHERE id = ?",
+            (alert_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Alert not found")
+        if user["role"] != "admin":
+            allowed = conn.execute(
+                "SELECT 1 FROM user_channels WHERE user_id = ? AND channel_id = ?",
+                (user["id"], row["channel_id"]),
+            ).fetchone()
+            if not allowed:
+                raise HTTPException(status_code=403, detail="No access to this channel")
+        ext_key = row["external_key"] or None
+        existing = conn.execute(
+            """
+            SELECT id FROM ignored_rules
+            WHERE channel_id = ? AND title = ? AND COALESCE(external_key, '') = COALESCE(?, '')
+            LIMIT 1
+            """,
+            (row["channel_id"], row["title"], ext_key),
+        ).fetchone()
+        now = utc_now_iso()
+        if not existing:
+            conn.execute(
+                """
+                INSERT INTO ignored_rules (channel_id, title, external_key, created_by, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (row["channel_id"], row["title"], ext_key, user["username"], now),
+            )
+        if ext_key:
+            conn.execute(
+                """
+                UPDATE alerts SET status = 'resolved', resolved_at = ?, updated_at = ?
+                WHERE channel_id = ? AND status IN ('firing', 'acked')
+                  AND (id = ? OR title = ? OR external_key = ?)
+                """,
+                (now, now, row["channel_id"], alert_id, row["title"], ext_key),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE alerts SET status = 'resolved', resolved_at = ?, updated_at = ?
+                WHERE channel_id = ? AND status IN ('firing', 'acked')
+                  AND (id = ? OR title = ?)
+                """,
+                (now, now, row["channel_id"], alert_id, row["title"]),
+            )
+        conn.commit()
+    await sse_hub.broadcast("alert_update", {"id": alert_id, "status": "resolved"}, allowed_user_ids=get_channel_user_ids(row["channel_id"]))
+    return {"status": "ignored"}
+
+
+@app.get("/api/v1/ignored")
+def list_ignored_rules(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with db_conn() as conn:
+        if user["role"] == "admin":
+            rows = conn.execute(
+                """
+                SELECT r.*, c.slug AS channel_slug, c.name AS channel_name, c.color AS channel_color
+                FROM ignored_rules r
+                JOIN channels c ON c.id = r.channel_id
+                ORDER BY r.id DESC
+                """
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT r.*, c.slug AS channel_slug, c.name AS channel_name, c.color AS channel_color
+                FROM ignored_rules r
+                JOIN channels c ON c.id = r.channel_id
+                WHERE r.channel_id IN (SELECT channel_id FROM user_channels WHERE user_id = ?)
+                ORDER BY r.id DESC
+                """,
+                (user["id"],),
+            ).fetchall()
+        return {"rules": [dict(r) for r in rows]}
+
+
+@app.delete("/api/v1/ignored/{rule_id}")
+def delete_ignored_rule(rule_id: int, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, str]:
+    with db_conn() as conn:
+        row = conn.execute("SELECT id, channel_id FROM ignored_rules WHERE id = ?", (rule_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Ignored rule not found")
+        if user["role"] != "admin":
+            allowed = conn.execute(
+                "SELECT 1 FROM user_channels WHERE user_id = ? AND channel_id = ?",
+                (user["id"], row["channel_id"]),
+            ).fetchone()
+            if not allowed:
+                raise HTTPException(status_code=403, detail="No access to this channel")
+        conn.execute("DELETE FROM ignored_rules WHERE id = ?", (rule_id,))
+        conn.commit()
+        return {"status": "deleted"}
+
+
+@app.delete("/api/v1/alerts/{alert_id}")
+def delete_alert(alert_id: int, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, str]:
+    with db_conn() as conn:
+        conn.execute("DELETE FROM alerts WHERE id = ?", (alert_id,))
+        conn.commit()
+        return {"status": "deleted"}
+
+
+@app.post("/api/v1/alerts/test")
+async def send_test_alert(body: TestAlertBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    alert, channel, deduped = ingest_alert(
+        channel_slug=body.channel_slug,
+        title=body.title,
+        message=body.message,
+        severity=body.severity,
+        status="firing",
+        source_id=None,
+        source_name="Rookery Test",
+        tags=["test"],
+    )
+    await dispatch_alert_notifications(alert, channel, deduped=deduped)
+    return {"alert": alert}
+
+
+# --- Web Push (VAPID) ---
+
+@app.get("/api/v1/push/vapid-public-key")
+def vapid_public_key(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, str]:
+    return {"public_key": get_vapid_public_key()}
+
+
+@app.post("/api/v1/push/subscribe")
+def push_subscribe(
+    body: PushSubscribeBody,
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    p256dh = body.keys.get("p256dh", "").strip()
+    auth_key = body.keys.get("auth", "").strip()
+    if not body.endpoint or not p256dh or not auth_key:
+        raise HTTPException(status_code=400, detail="Invalid push subscription payload")
+    ua = request.headers.get("user-agent", "")[:250]
+    with db_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, device_label, user_agent, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(endpoint) DO UPDATE SET
+                user_id = excluded.user_id,
+                p256dh = excluded.p256dh,
+                auth = excluded.auth,
+                device_label = excluded.device_label,
+                user_agent = excluded.user_agent
+            """,
+            (user["id"], body.endpoint, p256dh, auth_key, body.device_label[:80], ua, utc_now_iso()),
+        )
+        conn.commit()
+        return {"status": "subscribed"}
+
+
+@app.get("/api/v1/push/subscriptions")
+def list_push_subscriptions(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, endpoint, device_label, user_agent, created_at, last_success_at FROM push_subscriptions WHERE user_id = ? ORDER BY id DESC",
+            (user["id"],),
+        ).fetchall()
+        return {"subscriptions": [dict(r) for r in rows]}
+
+
+@app.delete("/api/v1/push/subscriptions/{sub_id}")
+def delete_push_subscription(sub_id: int, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, str]:
+    with db_conn() as conn:
+        conn.execute(
+            "DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?",
+            (sub_id, user["id"]),
+        )
+        conn.commit()
+        return {"status": "deleted"}
+
+
+@app.post("/api/v1/push/test")
+async def test_push(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with db_conn() as conn:
+        subs = [dict(r) for r in conn.execute("SELECT * FROM push_subscriptions WHERE user_id = ?", (user["id"],)).fetchall()]
+    if not subs:
+        raise HTTPException(status_code=400, detail="No push devices registered for your account yet")
+    sent, failed = await send_webpush_to_subscriptions(
+        subs,
+        {
+            "id": 0,
+            "title": "Rookery push check",
+            "body": "Android Web Push delivery is active on this device",
+            "severity": "info",
+            "status": "firing",
+            "channel_slug": "general",
+            "channel_name": "General",
+            "url": "/",
+            "tag": "rookery-push-test",
+        },
+    )
+    return {"sent": sent, "failed": failed}
+
+
+# --- Inbound Webhook Intake (Source Bearer Token) ---
+
+async def _process_intake(request: Request, adapter_name: str, forced_channel: str | None = None) -> dict[str, Any]:
+    source = authenticate_source(request)
+    body_bytes = await request.body()
+    headers = dict(request.headers)
+
+    default_channel = forced_channel or "general"
+    if not forced_channel and source.get("default_channel_id"):
+        with db_conn() as conn:
+            r = conn.execute("SELECT slug FROM channels WHERE id = ?", (source["default_channel_id"],)).fetchone()
+            if r:
+                default_channel = r["slug"]
+
+    parser = ADAPTERS.get(adapter_name, ADAPTERS["generic"])
+    inputs = parser(body_bytes, headers, default_channel)
+    created: list[dict[str, Any]] = []
+    ignored = 0
+    for item in inputs:
+        target_slug = forced_channel or item.channel_slug or default_channel
+        if is_ignored_alert(target_slug, item.title, item.external_key):
+            ignored += 1
+            continue
+        alert, ch, deduped = ingest_alert(
+            channel_slug=target_slug,
+            title=item.title,
+            message=item.message,
+            severity=item.severity,
+            status=item.status,
+            source_id=source["id"],
+            source_name=source["name"],
+            external_key=item.external_key,
+            url=item.url,
+            tags=item.tags,
+        )
+        await dispatch_alert_notifications(alert, ch, deduped=deduped)
+        created.append(alert)
+    return {"accepted": len(created), "ignored": ignored, "alerts": created}
+
+
+@app.post("/api/v1/notify/{channel_slug}")
+@app.post("/ntfy/{channel_slug}")
+async def notify_channel(channel_slug: str, request: Request) -> dict[str, Any]:
+    return await _process_intake(request, "generic", forced_channel=channel_slug.strip().lower())
+
+
+@app.post("/api/v1/hooks/{adapter}")
+async def hook_adapter(adapter: str, request: Request) -> dict[str, Any]:
+    name = adapter.strip().lower()
+    if name not in ADAPTERS:
+        raise HTTPException(status_code=404, detail=f"Unknown adapter '{name}'")
+    return await _process_intake(request, name)
+
+
+# --- Admin: Users ---
+
+@app.get("/api/v1/admin/users")
+def admin_list_users(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    with db_conn() as conn:
+        rows = conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
+        ch_rows = conn.execute("SELECT user_id, channel_id FROM user_channels").fetchall()
+        sub_rows = conn.execute(
+            "SELECT user_id, COUNT(*) AS cnt FROM push_subscriptions GROUP BY user_id"
+        ).fetchall()
+        ch_map: dict[int, list[int]] = {}
+        for cr in ch_rows:
+            ch_map.setdefault(cr["user_id"], []).append(cr["channel_id"])
+        sub_map = {sr["user_id"]: sr["cnt"] for sr in sub_rows}
+
+        users = []
+        for r in rows:
+            u = serialize_user(r)
+            u["channel_ids"] = ch_map.get(r["id"], [])
+            u["push_device_count"] = sub_map.get(r["id"], 0)
+            users.append(u)
+        return {"users": users}
+
+
+@app.post("/api/v1/admin/users")
+def admin_create_user(body: AdminUserCreateBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    uname = body.username.strip().lower()
+    role = "admin" if body.role == "admin" else "member"
+    with db_conn() as conn:
+        if conn.execute("SELECT id FROM users WHERE username = ?", (uname,)).fetchone():
+            raise HTTPException(status_code=409, detail="Username already exists")
+        cur = conn.execute(
+            """
+            INSERT INTO users (username, display_name, password_hash, role, signal_number, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (uname, body.display_name.strip(), hash_password(body.password), role, body.signal_number.strip(), utc_now_iso()),
+        )
+        uid = cur.lastrowid
+        ch_ids = body.channel_ids
+        if ch_ids is None:
+            ch_ids = [r["id"] for r in conn.execute("SELECT id FROM channels").fetchall()]
+        try:
+            for cid in ch_ids:
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_channels (user_id, channel_id, subscribed, min_severity) VALUES (?, ?, 1, 'info')",
+                    (uid, cid),
+                )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=400, detail="Invalid channel_id in channel_ids")
+        conn.commit()
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        u = serialize_user(row)
+        u["channel_ids"] = ch_ids
+        return {"user": u}
+
+
+@app.put("/api/v1/admin/users/{user_id}/channels")
+def admin_set_user_channels(
+    user_id: int,
+    body: AdminUserChannelsBody,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, str]:
+    with db_conn() as conn:
+        if not conn.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="User not found")
+        target = set(body.channel_ids)
+        existing = {
+            r["channel_id"]
+            for r in conn.execute("SELECT channel_id FROM user_channels WHERE user_id = ?", (user_id,)).fetchall()
+        }
+        try:
+            for cid in existing - target:
+                conn.execute("DELETE FROM user_channels WHERE user_id = ? AND channel_id = ?", (user_id, cid))
+            for cid in target - existing:
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_channels (user_id, channel_id, subscribed, min_severity) VALUES (?, ?, 1, 'info')",
+                    (user_id, cid),
+                )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=400, detail="Invalid channel_id in channel_ids")
+        conn.commit()
+        return {"status": "updated"}
+
+
+@app.delete("/api/v1/admin/users/{user_id}")
+def admin_delete_user(user_id: int, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, str]:
+    if user_id == admin["id"]:
+        raise HTTPException(status_code=400, detail="Cannot delete your own admin account")
+    with db_conn() as conn:
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        conn.commit()
+        return {"status": "deleted"}
+
+
+# --- Admin: Channels ---
+
+@app.get("/api/v1/admin/channels")
+def admin_list_channels(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    with db_conn() as conn:
+        rows = conn.execute("SELECT * FROM channels ORDER BY id ASC").fetchall()
+        return {"channels": [{**dict(r), "signal_fallback": bool(r["signal_fallback"])} for r in rows]}
+
+
+@app.post("/api/v1/admin/channels")
+def admin_create_channel(body: ChannelCreateBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    slug = body.slug.strip().lower()
+    if not SLUG_RE.match(slug):
+        raise HTTPException(status_code=400, detail="Slug must be lowercase letters, numbers, and hyphens")
+    with db_conn() as conn:
+        if conn.execute("SELECT id FROM channels WHERE slug = ?", (slug,)).fetchone():
+            raise HTTPException(status_code=409, detail="Channel slug already exists")
+        cur = conn.execute(
+            "INSERT INTO channels (slug, name, color, description, signal_fallback, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (slug, body.name.strip()[:40], body.color.strip()[:16], body.description.strip()[:200], 1 if body.signal_fallback else 0, utc_now_iso()),
+        )
+        cid = cur.lastrowid
+        for ar in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall():
+            conn.execute(
+                "INSERT OR IGNORE INTO user_channels (user_id, channel_id, subscribed, min_severity) VALUES (?, ?, 1, 'info')",
+                (ar["id"], cid),
+            )
+        conn.commit()
+        row = conn.execute("SELECT * FROM channels WHERE id = ?", (cid,)).fetchone()
+        return {"channel": {**dict(row), "signal_fallback": bool(row["signal_fallback"])}}
+
+
+@app.put("/api/v1/admin/channels/{channel_id}")
+def admin_update_channel(
+    channel_id: int,
+    body: ChannelUpdateBody,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    updates: list[str] = []
+    params: list[Any] = []
+    if body.name is not None:
+        n = body.name.strip()[:40]
+        if not n:
+            raise HTTPException(status_code=400, detail="Channel name cannot be empty")
+        updates.append("name = ?")
+        params.append(n)
+    if body.description is not None:
+        updates.append("description = ?")
+        params.append(body.description.strip()[:200])
+    if body.color is not None:
+        c = body.color.strip()
+        if not HEX_COLOR_RE.match(c):
+            raise HTTPException(status_code=400, detail="color must be a 6-digit hex color (e.g. #FF6B00)")
+        updates.append("color = ?")
+        params.append(c)
+    if body.signal_fallback is not None:
+        updates.append("signal_fallback = ?")
+        params.append(1 if body.signal_fallback else 0)
+
+    with db_conn() as conn:
+        existing = conn.execute("SELECT id FROM channels WHERE id = ?", (channel_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Channel not found")
+        if updates:
+            params.append(channel_id)
+            conn.execute(f"UPDATE channels SET {', '.join(updates)} WHERE id = ?", params)
+            conn.commit()
+        row = conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone()
+        return {"channel": {**dict(row), "signal_fallback": bool(row["signal_fallback"])}}
+
+
+@app.delete("/api/v1/admin/channels/{channel_id}")
+def admin_delete_channel(channel_id: int, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, str]:
+    with db_conn() as conn:
+        row = conn.execute("SELECT slug FROM channels WHERE id = ?", (channel_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Channel not found")
+        if row["slug"] == "general":
+            raise HTTPException(status_code=400, detail="Cannot delete the default 'general' channel")
+        count = conn.execute("SELECT COUNT(*) FROM channels").fetchone()[0]
+        if count <= 1:
+            raise HTTPException(status_code=400, detail="Cannot delete the last remaining channel")
+        conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+        conn.commit()
+        return {"status": "deleted"}
+
+
+# --- Admin: Webhook Sources ---
+
+@app.get("/api/v1/admin/sources")
+def admin_list_sources(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
+                   s.enabled, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+            FROM sources s
+            LEFT JOIN channels c ON c.id = s.default_channel_id
+            ORDER BY s.id DESC
+            """
+        ).fetchall()
+        return {"sources": [{**dict(r), "enabled": bool(r["enabled"])} for r in rows]}
+
+
+@app.post("/api/v1/admin/sources")
+def admin_create_source(body: SourceCreateBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    adapter = body.adapter.strip().lower()
+    if adapter not in ADAPTERS:
+        raise HTTPException(status_code=400, detail="Unknown adapter")
+    raw_token, token_hash, token_prefix = generate_source_token()
+    with db_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO sources (name, adapter, default_channel_id, token_hash, token_prefix, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
+                """,
+                (body.name.strip(), adapter, body.default_channel_id, token_hash, token_prefix, utc_now_iso()),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=400, detail="Invalid default_channel_id")
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
+                   s.enabled, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+            FROM sources s
+            LEFT JOIN channels c ON c.id = s.default_channel_id
+            WHERE s.id = ?
+            """,
+            (cur.lastrowid,),
+        ).fetchone()
+        return {"source": {**dict(row), "enabled": bool(row["enabled"])}, "token": raw_token}
+
+
+@app.delete("/api/v1/admin/sources/{source_id}")
+def admin_delete_source(source_id: int, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, str]:
+    with db_conn() as conn:
+        conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+        conn.commit()
+        return {"status": "deleted"}
+
+
+# --- Admin: Settings & Signal Backup ---
+
+SMS_SECRET_KEYS = ("sms_client_secret", "sms_api_token", "sms_basic_pass", "sms_twilio_token")
+
+
+def _sanitize_settings_for_ui(settings: dict[str, str]) -> dict[str, str]:
+    out = dict(settings)
+    # Show non-secret env fallbacks in the UI when DB values are empty
+    for key, env_val in (
+        ("sms_api_url", SMS_API_URL),
+        ("sms_token_url", SMS_TOKEN_URL),
+        ("sms_client_id", SMS_CLIENT_ID),
+        ("sms_scope", SMS_SCOPE),
+        ("sms_from_number", SMS_FROM_NUMBER),
+        ("sms_to_number", SMS_TO_NUMBER),
+    ):
+        if not out.get(key) and env_val:
+            out[key] = env_val
+    out["sms_has_secret"] = "true" if SMS_CLIENT_SECRET else "false"
+    out["sms_has_api_token"] = "true" if SMS_API_TOKEN else "false"
+    out["sms_has_basic_pass"] = "true" if SMS_BASIC_PASS else "false"
+    out["sms_has_twilio_token"] = "true" if SMS_TWILIO_TOKEN else "false"
+    for sk in SMS_SECRET_KEYS:
+        out.pop(sk, None)
+    return out
+
+
+@app.get("/api/v1/admin/settings")
+def admin_get_settings(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    with db_conn() as conn:
+        return {"settings": _sanitize_settings_for_ui(get_settings(conn))}
+
+
+@app.put("/api/v1/admin/settings")
+def admin_update_settings(body: SettingsUpdateBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    data = body.model_dump(exclude_none=True)
+    if "signal_mode" in data and data["signal_mode"] not in {"fallback", "critical_only", "all"}:
+        raise HTTPException(status_code=400, detail="signal_mode must be fallback, critical_only, or all")
+    if "sms_mode" in data and data["sms_mode"] not in {"off", "fallback", "critical_only", "all"}:
+        raise HTTPException(status_code=400, detail="sms_mode must be off, fallback, critical_only, or all")
+    if "sms_provider" in data and data["sms_provider"] not in {"generic", "twilio"}:
+        raise HTTPException(status_code=400, detail="sms_provider must be generic or twilio")
+    if "sms_auth_type" in data and data["sms_auth_type"] not in {"oauth2", "bearer", "basic", "none"}:
+        raise HTTPException(status_code=400, detail="sms_auth_type must be oauth2, bearer, basic, or none")
+    for uk in ("sms_api_url", "sms_token_url"):
+        if uk in data and data[uk].strip():
+            u = data[uk].strip()
+            p = urlparse(u)
+            if p.scheme not in ("http", "https") or not p.netloc:
+                raise HTTPException(status_code=400, detail=f"{uk} must be http(s) with a valid host")
+            data[uk] = u
+    if "sms_payload_template" in data and data["sms_payload_template"].strip():
+        try:
+            parsed = json.loads(data["sms_payload_template"])
+            if not isinstance(parsed, (dict, list)):
+                raise ValueError("must be object or array")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid sms_payload_template JSON: {exc}")
+    if "message_template" in data and len(data["message_template"]) > 500:
+        raise HTTPException(status_code=400, detail="message_template must be 500 characters or less")
+    if "app_name" in data and len(data["app_name"].strip()) > 40:
+        raise HTTPException(status_code=400, detail="app_name must be 40 characters or less")
+    if "app_tagline" in data and len(data["app_tagline"].strip()) > 120:
+        raise HTTPException(status_code=400, detail="app_tagline must be 120 characters or less")
+    for ck in ("accent_color", "bg_color", "card_color"):
+        if ck in data and not HEX_COLOR_RE.match(data[ck].strip()):
+            raise HTTPException(status_code=400, detail=f"{ck} must be a 6-digit hex color (e.g. #FF6B00)")
+    if "signal_api_url" in data:
+        u = data["signal_api_url"].strip()
+        p = urlparse(u)
+        if p.scheme not in ("http", "https") or not p.netloc:
+            raise HTTPException(status_code=400, detail="signal_api_url must be http(s) with a valid host")
+        data["signal_api_url"] = u.rstrip("/")
+    if "dedup_window_sec" in data:
+        try:
+            v = int(data["dedup_window_sec"])
+            if v < 0:
+                raise ValueError()
+            data["dedup_window_sec"] = str(v)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="dedup_window_sec must be an integer >= 0")
+    if "retention_days" in data:
+        try:
+            v = int(data["retention_days"])
+            if v < 1:
+                raise ValueError()
+            data["retention_days"] = str(v)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="retention_days must be an integer >= 1")
+
+    sms_changed = False
+    with db_conn() as conn:
+        for k, v in data.items():
+            val = str(v).strip()
+            if k in SMS_SECRET_KEYS and not val:
+                continue
+            if k.startswith("sms_"):
+                sms_changed = True
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (k, val),
+            )
+        conn.commit()
+        if sms_changed:
+            reset_sms_token_cache()
+        return {"settings": _sanitize_settings_for_ui(get_settings(conn))}
+
+
+@app.post("/api/v1/admin/signal/test")
+async def admin_test_signal(body: SignalTestBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    with db_conn() as conn:
+        settings = get_settings(conn)
+    recipient = (body.recipient or admin.get("signal_number") or "").strip()
+    if not recipient:
+        raise HTTPException(status_code=400, detail="Enter a recipient phone number (e.g., +15551234567)")
+    ok, info = await send_signal_message(
+        settings.get("signal_api_url", ""),
+        settings.get("signal_sender_number", ""),
+        [recipient],
+        body.message,
+    )
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"Signal send failed: {info}")
+    return {"status": "sent", "detail": info}
+
+
+@app.post("/api/v1/admin/sms/test")
+async def admin_test_sms(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    ok, info = await send_sms("SMS test notification.")
+    if not ok:
+        raise HTTPException(status_code=400, detail=info)
+    return {"status": "sent", "detail": info}
+
+
+# --- Branding (Public Read + Admin Upload) ---
+
+@app.get("/api/v1/brand")
+def get_brand() -> dict[str, Any]:
+    with db_conn() as conn:
+        settings = get_settings(conn)
+    logo = _find_brand_logo()
+    ver = settings.get("logo_updated_at", "")
+    logo_url = f"/api/v1/brand/logo?v={ver}" if logo else None
+    return {
+        "app_name": settings.get("app_name") or "Rookery",
+        "app_tagline": settings.get("app_tagline") or "Self-hosted alert hub and incident routing",
+        "accent_color": settings.get("accent_color") or "#FF6B00",
+        "bg_color": settings.get("bg_color") or "#000000",
+        "card_color": settings.get("card_color") or "#111114",
+        "has_logo": logo is not None,
+        "logo_url": logo_url,
+    }
+
+
+@app.get("/api/v1/brand/logo")
+def get_brand_logo():
+    logo = _find_brand_logo()
+    if not logo:
+        raise HTTPException(status_code=404, detail="No custom logo uploaded")
+    ext = logo.suffix.lstrip(".").lower()
+    return FileResponse(
+        str(logo),
+        media_type=LOGO_EXT_MIME.get(ext, "application/octet-stream"),
+        headers={
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
+
+
+@app.post("/api/v1/admin/brand/logo")
+async def upload_brand_logo(request: Request, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    ext = LOGO_MIME_EXT.get(ctype)
+    if not ext:
+        raise HTTPException(status_code=400, detail="Unsupported logo type (use PNG, JPEG, WebP, or SVG)")
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="Empty file")
+    if len(body) > MAX_LOGO_BYTES:
+        raise HTTPException(status_code=413, detail="Logo must be 2 MB or smaller")
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _clear_brand_logos()
+    target = DATA_DIR / f"brand_logo.{ext}"
+    target.write_bytes(body)
+    ver = utc_now_iso()
+    with db_conn() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('logo_updated_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (ver,),
+        )
+        conn.commit()
+    return {"status": "uploaded", "logo_url": f"/api/v1/brand/logo?v={ver}"}
+
+
+@app.delete("/api/v1/admin/brand/logo")
+def delete_brand_logo(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, str]:
+    _clear_brand_logos()
+    with db_conn() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('logo_updated_at', '') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        conn.commit()
+    return {"status": "deleted"}
+
+
+# --- Static PWA & SPA Fallback ---
+
+if (STATIC_DIR / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(STATIC_DIR / "assets")), name="assets")
+if (STATIC_DIR / "icons").exists():
+    app.mount("/icons", StaticFiles(directory=str(STATIC_DIR / "icons")), name="icons")
+
+
+@app.get("/{full_path:path}")
+def spa_fallback(full_path: str):
+    if full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="API endpoint not found")
+    candidate = (STATIC_DIR / full_path).resolve()
+    if full_path and STATIC_DIR.resolve() in candidate.parents and candidate.is_file():
+        headers = {}
+        if full_path in {"sw.js", "manifest.webmanifest", "index.html"}:
+            headers["Cache-Control"] = "no-cache"
+        return FileResponse(str(candidate), headers=headers)
+    index_file = STATIC_DIR / "index.html"
+    if index_file.is_file():
+        return FileResponse(str(index_file), headers={"Cache-Control": "no-cache"})
+    return JSONResponse({"service": "rookery", "message": "Frontend not built yet."})

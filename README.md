@@ -1,0 +1,286 @@
+<p align="center">
+  <img src="docs/rookery-icon.png" alt="Rookery" width="112" height="112" />
+</p>
+
+<h1 align="center">Rookery</h1>
+
+<p align="center">
+  Self-hosted homelab alert hub and installable PWA with Web Push, SMS, and Signal routing.
+</p>
+
+<p align="center">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-4CC38A" />
+  <img alt="Docker" src="https://img.shields.io/badge/docker-ghcr.io-2496ED" />
+  <img alt="PWA" src="https://img.shields.io/badge/PWA-Web%20Push%20(VAPID)-FF6B00" />
+</p>
+
+---
+
+**Rookery** gathers alerts from all of your monitoring tools into one quiet, fast, self-hosted inbox — and delivers them straight to your phone via native **Web Push** ($0/month, no third-party app required), with optional **SMS / Texting** and **Signal** backup channels.
+
+> **Monitors vs. Inbox:** Rookery does not replace monitors like Uptime Kuma or Prometheus. Keep those tools as your *detectors*, and point all of their webhooks at Rookery as your single *inbox and pager*.
+
+## Features
+
+- **Unified alert feed** with real-time Server-Sent Events (SSE), severity filters, full-text search, deduplication (`×2`, `×3`), and active-only default view (resolved alerts move out of your main feed).
+- **One-tap triage** — mark alerts as **Seen** (eye icon), **Resolve** (leaves the alert in place, moves it off Active), or **Ignore** (permanently mutes matching future webhooks; undo anytime under **Preferences → Ignored alerts**).
+- **Native Web Push (VAPID)** — installable on Android and desktop as a Progressive Web App with instant background push notifications and a clean monochrome status-bar badge.
+- **Multi-user & per-channel controls** — assign channels per user, set minimum severity (`Info+` / `Warn+` / `Crit`), configure **Quiet Hours** (with critical override), and **Mute** channels for `1h`, `8h`, or a **custom duration** (`min` / `hr`).
+- **Pluggable SMS / Texting** — supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS API with customizable message and payload templates. All SMS secrets stay strictly in `.env` (never stored in SQLite).
+- **Optional Signal backup** — sidecar profile using `signal-cli-rest-api` for free secondary delivery when push isn't delivered or on critical alerts.
+- **Built-in Branding customization** — change the app name, tagline, logo, and theme colors from **Admin → Branding** without rebuilding the image.
+- **Ready-made webhook adapters** — Uptime Kuma (auto-resolve), Prometheus Alertmanager, DIUN, Proxmox VE / PBS, Gitea, and Generic / ntfy-style `POST`.
+
+---
+
+## Quick Start (Docker Compose)
+
+### 1. Download Compose and `.env`
+
+```bash
+mkdir rookery && cd rookery
+curl -fsSL https://raw.githubusercontent.com/Wheeler-Colton/Rookery/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/Wheeler-Colton/Rookery/main/.env.example -o .env
+chmod 600 .env
+```
+
+### 2. Edit `.env`
+
+Set at minimum:
+
+```env
+APP_URL=https://alerts.yourdomain.com
+VAPID_SUBJECT=mailto:you@yourdomain.com
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=your-strong-password
+TZ=America/Denver
+```
+
+> If you leave `ADMIN_PASSWORD` blank, Rookery generates a random bootstrap password and prints it once in `docker logs rookery`.
+
+### 3. Start Rookery
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose logs -f rookery
+```
+
+Verify it's healthy:
+
+```bash
+curl http://localhost:8000/api/health
+# {"status":"ok","service":"rookery","version":"1.0.0"}
+```
+
+Open `APP_URL` in your browser and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
+
+---
+
+## HTTPS & Installing the PWA on Your Phone
+
+Modern browsers require **HTTPS** to register Service Workers and deliver Web Push notifications (`http://localhost:8000` also works for local testing).
+
+Put Rookery behind your reverse proxy of choice (Traefik, Caddy, Nginx Proxy Manager, or Cloudflare Tunnel) forwarding to port `8000`, and ensure `APP_URL` matches the exact `https://...` address.
+
+Once reachable over HTTPS:
+1. Open your Rookery URL in Chrome on Android (or desktop Chrome/Edge/Firefox).
+2. Tap **Install app** / **Add to Home screen**.
+3. Open the installed app, go to **Preferences → Push notifications**, and click **Enable push on this device**.
+4. Click **Send test push** to confirm delivery.
+
+---
+
+## Connecting Webhook Sources
+
+1. Go to **Admin → Webhook sources**.
+2. Create a source (e.g., `Uptime Kuma`, `Proxmox`, `Home Assistant`) and choose its adapter and default channel.
+3. Copy the generated Bearer token (`rk_...` / `wta_...`) — it is shown once and stored hashed.
+
+### Generic / `curl` / ntfy-style
+
+```bash
+curl -X POST "https://alerts.yourdomain.com/api/v1/notify/general" \
+  -H "Authorization: Bearer YOUR_SOURCE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "title": "Backup completed",
+    "message": "Nightly snapshot finished in 42s",
+    "severity": "info"
+  }'
+```
+
+Supported severities: `info`, `warn`, `critical`.
+
+### Uptime Kuma
+- **Notification Type:** `Webhook`
+- **Post URL:** `https://alerts.yourdomain.com/api/v1/hooks/uptime-kuma`
+- **Request Body:** `Preset - application/json`
+- **Additional Headers:**
+  ```json
+  { "Authorization": "Bearer YOUR_SOURCE_TOKEN" }
+  ```
+
+### Prometheus Alertmanager
+```yaml
+receivers:
+  - name: rookery
+    webhook_configs:
+      - url: http://rookery:8000/api/v1/hooks/alertmanager
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/rookery.token
+```
+
+### DIUN
+```env
+DIUN_NOTIF_WEBHOOK_ENDPOINT=https://alerts.yourdomain.com/api/v1/hooks/diun
+DIUN_NOTIF_WEBHOOK_METHOD=POST
+DIUN_NOTIF_WEBHOOK_HEADERS_AUTHORIZATION=Bearer YOUR_SOURCE_TOKEN
+```
+
+### Home Assistant
+In `configuration.yaml`:
+```yaml
+rest_command:
+  rookery:
+    url: "https://alerts.yourdomain.com/api/v1/notify/{{ channel | default('general') }}"
+    method: POST
+    headers:
+      Authorization: !secret rookery_auth
+      Content-Type: application/json
+    payload: >-
+      {"title": "{{ title }}", "message": "{{ message }}", "severity": "{{ severity | default('info') }}"}
+```
+
+---
+
+## Configuring SMS / Texting
+
+Rookery supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS gateway.
+
+**Security design:** All SMS secrets (`SMS_CLIENT_SECRET`, `SMS_API_TOKEN`, `SMS_BASIC_PASS`, `SMS_TWILIO_TOKEN`) are read strictly from `.env` and are **never stored in SQLite**. The Admin UI displays read-only status badges showing whether each secret is set in `.env`.
+
+### Delivery Modes (`SMS_MODE` or **Admin → Delivery**)
+| Mode | Behavior |
+|---|---|
+| `critical_only` | Texts you for `critical` alerts (recommended default) |
+| `fallback` | Texts you only when Web Push reaches `0` devices |
+| `all` | Texts you on every firing alert |
+| `off` | Disables SMS delivery |
+
+### Option 1 — Twilio
+
+1. In your `.env`:
+   ```env
+   SMS_ENABLED=true
+   SMS_MODE=critical_only
+   SMS_FROM_NUMBER=+15551230000
+   SMS_TO_NUMBER=+15551239999
+   SMS_TWILIO_TOKEN=your_twilio_auth_token
+   ```
+2. Restart the container: `docker compose up -d rookery`.
+3. In Rookery, open **Admin → Delivery → SMS gateway**:
+   - Set **Provider** to `Twilio`.
+   - Enter your **Twilio Account SID** (`AC...`).
+   - Confirm `SMS_TWILIO_TOKEN configured in .env` shows green.
+   - Click **Save settings**, then **Send test SMS**.
+
+### Option 2 — Generic HTTP / OAuth2 (JSON)
+
+Works with custom PBX/VoIP SMS APIs, Telnyx, Plivo, or internal messaging gateways.
+
+1. In your `.env` (set only the secret matching your auth type):
+   ```env
+   SMS_ENABLED=true
+   SMS_MODE=critical_only
+   SMS_FROM_NUMBER=5551230000
+   SMS_TO_NUMBER=5551239999
+
+   SMS_API_URL=https://api.example.com/v1/sms
+   # For OAuth2 (client_credentials):
+   SMS_TOKEN_URL=https://api.example.com/auth/token
+   SMS_CLIENT_ID=your_client_id
+   SMS_CLIENT_SECRET=your_client_secret
+   SMS_SCOPE=sms:send
+
+   # Or for static Bearer auth:
+   # SMS_API_TOKEN=your_bearer_token
+
+   # Or for HTTP Basic auth (set username in Admin UI):
+   # SMS_BASIC_PASS=your_password
+   ```
+2. Restart the container: `docker compose up -d rookery`.
+3. In Rookery, open **Admin → Delivery → SMS gateway**:
+   - Set **Provider** to `Generic HTTP / OAuth2 (JSON)`.
+   - Choose **Auth type** (`OAuth2`, `Bearer`, `Basic`, or `None`).
+   - Adjust the **JSON payload template** if your provider uses different field names:
+     ```json
+     {"fromNumber": "{from}", "toNumber": "{to}", "message": "{message}"}
+     ```
+     Supported placeholders: `{from}`, `{to}`, `{message}` (inserted safely after JSON parsing so quotes/newlines never break the payload).
+   - Click **Save settings**, then **Send test SMS**.
+
+### Customizing the Message Template (Signal & SMS)
+
+In **Admin → Delivery**, edit **Message template (Signal & SMS)**:
+
+```text
+[{severity}] #{channel} — {title}
+{message}
+```
+
+Supported placeholders: `{severity}`, `{channel}`, `{source}`, `{title}`, `{message}`, `{url}`.
+
+> **Tip:** SMS carriers split messages over 160 characters into multiple segments. Keep your template concise if your provider bills per segment.
+
+---
+
+## Optional Signal Backup
+
+Rookery includes an optional `signal-cli-rest-api` sidecar behind the `signal` Compose profile:
+
+```bash
+docker compose --profile signal up -d
+```
+
+1. Register and verify a dedicated sender number via the `rookery-signal` API (e.g., `/v1/register/<number>` and `/v1/register/<number>/verify/<code>`).
+2. Set `SIGNAL_SENDER_NUMBER` in `.env` (or **Admin → Delivery**).
+3. Enable **Signal backup delivery** in **Admin → Delivery** and choose your mode (`fallback`, `critical_only`, or `all`).
+4. Add each user's recipient Signal number under **Preferences**.
+
+*(Note: When `signal_mode` is set to `fallback`, only channels with **Signal backup** checked in **Admin → Channels** escalate to Signal.)*
+
+---
+
+## Branding & Customization
+
+Open **Admin → Branding** to customize your instance without editing files:
+
+- **App name** & **Tagline** (updates login screen, sidebar, mobile header, and browser tab title)
+- **Logo upload** (PNG, JPEG, WebP, or SVG up to 2 MB; SVGs are served with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`)
+- **Accent, Background, and Card colors** with live preview and one-click reset
+
+---
+
+## Security Notes
+
+- Passwords are hashed with **Argon2**; sessions use signed `HttpOnly` / `SameSite=Lax` cookies (`Secure` automatically enabled when `APP_URL` starts with `https://`).
+- Changing a user's password increments `token_version`, invalidating older sessions.
+- Webhook source tokens are hashed before storage and shown only at creation time.
+- SMS credentials are read strictly from `.env` and never persisted in SQLite.
+- Container runs with `no-new-privileges:true` and stores all persistent data inside `./data`.
+
+## Building From Source
+
+```bash
+git clone https://github.com/Wheeler-Colton/Rookery.git
+cd Rookery
+docker build -t rookery:local .
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

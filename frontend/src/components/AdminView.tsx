@@ -1,0 +1,1154 @@
+import React, { useEffect, useState } from 'react';
+import { api } from '../api';
+import type { BrandConfig, Channel, SourceItem, SystemSettings, User } from '../types';
+import { Copy, Pencil, Plus, Trash2, Upload } from 'lucide-react';
+
+interface Props {
+  brand: BrandConfig;
+  onBrandUpdated: () => void;
+  onRefreshChannels: () => void;
+  notify: (msg: string, isError?: boolean) => void;
+}
+
+const ADAPTER_OPTIONS = [
+  { value: 'uptime-kuma', label: 'Uptime Kuma (auto-resolve)' },
+  { value: 'alertmanager', label: 'Prometheus Alertmanager' },
+  { value: 'diun', label: 'DIUN (image updates)' },
+  { value: 'proxmox', label: 'Proxmox VE / PBS' },
+  { value: 'gitea', label: 'Gitea webhooks' },
+  { value: 'generic', label: 'Generic / ntfy-style' },
+];
+
+export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshChannels, notify }) => {
+  const [tab, setTab] = useState<'sources' | 'channels' | 'users' | 'signal' | 'branding'>('sources');
+  const [sources, setSources] = useState<SourceItem[]>([]);
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [settings, setSettings] = useState<SystemSettings | null>(null);
+
+  const [srcName, setSrcName] = useState('');
+  const [srcAdapter, setSrcAdapter] = useState('uptime-kuma');
+  const [srcChId, setSrcChId] = useState<string>('');
+  const [createdToken, setCreatedToken] = useState<{ name: string; token: string; adapter: string; chSlug: string } | null>(null);
+
+  const [chName, setChName] = useState('');
+  const [chSlug, setChSlug] = useState('');
+  const [chColor, setChColor] = useState('#FF6B00');
+  const [chDesc, setChDesc] = useState('');
+  const [chSig, setChSig] = useState(false);
+
+  const [editChId, setEditChId] = useState<number | null>(null);
+  const [editChName, setEditChName] = useState('');
+  const [editChColor, setEditChColor] = useState('#FF6B00');
+  const [editChDesc, setEditChDesc] = useState('');
+  const [editChSig, setEditChSig] = useState(false);
+
+  const [uName, setUName] = useState('');
+  const [uDisplay, setUDisplay] = useState('');
+  const [uPass, setUPass] = useState('');
+  const [uRole, setURole] = useState<'member' | 'admin'>('member');
+  const [uSig, setUSig] = useState('');
+
+  const [sigTestRecipient, setSigTestRecipient] = useState('');
+  const [logoBusy, setLogoBusy] = useState(false);
+
+  const loadAll = async () => {
+    const [sRes, cRes, uRes, cfgRes] = await Promise.all([
+      api<{ sources: SourceItem[] }>('/api/v1/admin/sources'),
+      api<{ channels: Channel[] }>('/api/v1/admin/channels'),
+      api<{ users: User[] }>('/api/v1/admin/users'),
+      api<{ settings: SystemSettings }>('/api/v1/admin/settings'),
+    ]);
+    setSources(sRes.sources);
+    setChannels(cRes.channels);
+    setUsers(uRes.users);
+    setSettings(cfgRes.settings);
+    if (!srcChId && cRes.channels.length > 0) {
+      setSrcChId(String(cRes.channels[0].id));
+    }
+  };
+
+  useEffect(() => {
+    loadAll().catch(() => undefined);
+  }, []);
+
+  const copy = (text: string) => {
+    navigator.clipboard.writeText(text).then(() => notify('Copied to clipboard'));
+  };
+
+  const createSource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await api<{ source: SourceItem; token: string }>('/api/v1/admin/sources', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: srcName,
+          adapter: srcAdapter,
+          default_channel_id: srcChId ? Number(srcChId) : null,
+        }),
+      });
+      setCreatedToken({
+        name: res.source.name,
+        token: res.token,
+        adapter: res.source.adapter,
+        chSlug: res.source.default_channel_slug || 'general',
+      });
+      setSrcName('');
+      await loadAll();
+      notify('Source token created');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create source', true);
+    }
+  };
+
+  const deleteSource = async (id: number) => {
+    await api(`/api/v1/admin/sources/${id}`, { method: 'DELETE' });
+    await loadAll();
+    notify('Source revoked');
+  };
+
+  const createChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api('/api/v1/admin/channels', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: chName,
+          slug: chSlug,
+          color: chColor,
+          description: chDesc,
+          signal_fallback: chSig,
+        }),
+      });
+      setChName('');
+      setChSlug('');
+      setChDesc('');
+      setChSig(false);
+      await loadAll();
+      onRefreshChannels();
+      notify('Channel created');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create channel', true);
+    }
+  };
+
+  const toggleChannelSignal = async (ch: Channel) => {
+    await api(`/api/v1/admin/channels/${ch.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ signal_fallback: !ch.signal_fallback }),
+    });
+    await loadAll();
+    onRefreshChannels();
+  };
+
+  const startEditChannel = (ch: Channel) => {
+    if (editChId === ch.id) {
+      setEditChId(null);
+      return;
+    }
+    setEditChId(ch.id);
+    setEditChName(ch.name);
+    setEditChColor(ch.color);
+    setEditChDesc(ch.description);
+    setEditChSig(ch.signal_fallback);
+  };
+
+  const saveEditChannel = async (id: number) => {
+    try {
+      await api(`/api/v1/admin/channels/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editChName.trim(),
+          color: editChColor,
+          description: editChDesc.trim(),
+          signal_fallback: editChSig,
+        }),
+      });
+      setEditChId(null);
+      await loadAll();
+      onRefreshChannels();
+      notify('Channel updated');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update channel', true);
+    }
+  };
+
+  const deleteChannel = async (id: number) => {
+    try {
+      await api(`/api/v1/admin/channels/${id}`, { method: 'DELETE' });
+      await loadAll();
+      onRefreshChannels();
+      notify('Channel deleted');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Delete failed', true);
+    }
+  };
+
+  const createUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api('/api/v1/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: uName,
+          display_name: uDisplay || uName,
+          password: uPass,
+          role: uRole,
+          signal_number: uSig,
+        }),
+      });
+      setUName('');
+      setUDisplay('');
+      setUPass('');
+      setUSig('');
+      await loadAll();
+      notify('User created');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create user', true);
+    }
+  };
+
+  const toggleUserChannel = async (u: User, chId: number) => {
+    const cur = new Set(u.channel_ids || []);
+    if (cur.has(chId)) cur.delete(chId);
+    else cur.add(chId);
+    await api(`/api/v1/admin/users/${u.id}/channels`, {
+      method: 'PUT',
+      body: JSON.stringify({ channel_ids: Array.from(cur) }),
+    });
+    await loadAll();
+  };
+
+  const deleteUser = async (id: number) => {
+    try {
+      await api(`/api/v1/admin/users/${id}`, { method: 'DELETE' });
+      await loadAll();
+      notify('User removed');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Delete failed', true);
+    }
+  };
+
+  const saveSettings = async () => {
+    if (!settings) return;
+    try {
+      const res = await api<{ settings: SystemSettings }>('/api/v1/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify(settings),
+      });
+      setSettings(res.settings);
+      onBrandUpdated();
+      notify('Settings saved');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to save settings', true);
+    }
+  };
+
+  const resetBranding = async () => {
+    if (!settings) return;
+    const next = {
+      ...settings,
+      app_name: 'Rookery',
+      app_tagline: 'Self-hosted alert hub and incident routing',
+      accent_color: '#FF6B00',
+      bg_color: '#000000',
+      card_color: '#111114',
+    };
+    setSettings(next);
+    try {
+      const res = await api<{ settings: SystemSettings }>('/api/v1/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify(next),
+      });
+      setSettings(res.settings);
+      onBrandUpdated();
+      notify('Branding reset to defaults');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to reset branding', true);
+    }
+  };
+
+  const uploadLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLogoBusy(true);
+    try {
+      const resp = await fetch('/api/v1/admin/brand/logo', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': file.type },
+        body: file,
+      });
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}));
+        throw new Error(body.detail || `Upload failed (${resp.status})`);
+      }
+      onBrandUpdated();
+      notify('Logo updated');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Logo upload failed', true);
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const removeLogo = async () => {
+    try {
+      await api('/api/v1/admin/brand/logo', { method: 'DELETE' });
+      onBrandUpdated();
+      notify('Logo removed');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to remove logo', true);
+    }
+  };
+
+  const testSignal = async () => {
+    try {
+      await api('/api/v1/admin/signal/test', {
+        method: 'POST',
+        body: JSON.stringify({ recipient: sigTestRecipient || undefined }),
+      });
+      notify('Signal test sent');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Signal test failed', true);
+    }
+  };
+
+  const testSms = async () => {
+    try {
+      await api('/api/v1/admin/sms/test', { method: 'POST' });
+      notify('SMS test sent');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'SMS test failed', true);
+    }
+  };
+
+  const origin = window.location.origin;
+
+  return (
+    <div className="space-y-6 max-w-4xl">
+      <div>
+        <h1 className="text-xl font-medium tracking-tight text-[#EDEDED]">Admin</h1>
+        <p className="text-[13px] text-[#71717A] mt-0.5">
+          Webhook sources, channels, users, delivery, and branding
+        </p>
+      </div>
+
+      <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar border-b border-white/[0.08]">
+        {[
+          { id: 'sources', label: 'Webhook sources' },
+          { id: 'channels', label: 'Channels' },
+          { id: 'users', label: 'Users' },
+          { id: 'signal', label: 'Delivery' },
+          { id: 'branding', label: 'Branding' },
+        ].map((t) => {
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id as typeof tab)}
+              className={`shrink-0 text-[13px] font-medium px-3 py-2 border-b-2 transition-colors duration-150 cursor-pointer ${
+                active
+                  ? 'border-[#FF6B00] text-[#EDEDED]'
+                  : 'border-transparent text-[#71717A] hover:text-[#A1A1A6]'
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* SOURCES */}
+      {tab === 'sources' && (
+        <div className="space-y-4">
+          <form onSubmit={createSource} className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
+            <h2 className="text-sm font-medium text-[#EDEDED]">Add webhook source</h2>
+            <div className="grid sm:grid-cols-3 gap-3">
+              <input
+                type="text"
+                required
+                value={srcName}
+                onChange={(e) => setSrcName(e.target.value)}
+                placeholder="Name (e.g. Uptime Kuma)"
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+              />
+              <select
+                value={srcAdapter}
+                onChange={(e) => setSrcAdapter(e.target.value)}
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+              >
+                {ADAPTER_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
+              <select
+                value={srcChId}
+                onChange={(e) => setSrcChId(e.target.value)}
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+              >
+                {channels.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              className="h-9 inline-flex items-center gap-1.5 bg-[#FF6B00] hover:bg-[#e55f00] text-black text-[13px] font-medium px-4 rounded-lg transition-colors duration-150 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" strokeWidth={1.5} />
+              Create token
+            </button>
+          </form>
+
+          {createdToken && (
+            <div className="bg-[#111114] border border-[#FF6B00]/40 rounded-xl p-4 space-y-2 text-[13px]">
+              <div className="font-medium text-[#FF6B00]">
+                Copy token for {createdToken.name} (shown once)
+              </div>
+              <div className="flex items-center gap-2 bg-black border border-white/[0.08] rounded-lg px-3 py-2 font-mono text-xs break-all">
+                <span className="flex-1 text-[#EDEDED]">{createdToken.token}</span>
+                <button onClick={() => copy(createdToken.token)} className="text-[#71717A] hover:text-[#EDEDED] cursor-pointer">
+                  <Copy className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+              </div>
+              <div className="text-xs text-[#71717A] pt-1">Endpoint</div>
+              <div className="flex items-center gap-2 bg-black border border-white/[0.08] rounded-lg px-3 py-2 font-mono text-xs break-all">
+                <span className="flex-1 text-[#EDEDED]">
+                  {createdToken.adapter === 'generic'
+                    ? `${origin}/api/v1/notify/${createdToken.chSlug}`
+                    : `${origin}/api/v1/hooks/${createdToken.adapter}`}
+                </span>
+                <button
+                  onClick={() =>
+                    copy(
+                      createdToken.adapter === 'generic'
+                        ? `${origin}/api/v1/notify/${createdToken.chSlug}`
+                        : `${origin}/api/v1/hooks/${createdToken.adapter}`
+                    )
+                  }
+                  className="text-[#71717A] hover:text-[#EDEDED] cursor-pointer"
+                >
+                  <Copy className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            {sources.map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-3 bg-[#111114] border border-white/[0.08] rounded-xl px-4 py-3 text-[13px]">
+                <div className="min-w-0">
+                  <div className="font-medium text-[#EDEDED]">{s.name}</div>
+                  <div className="font-mono text-xs text-[#71717A] mt-0.5">
+                    {s.adapter} · {s.default_channel_slug || 'general'} · {s.token_prefix}
+                    {s.last_used_at ? ` · used ${new Date(s.last_used_at).toLocaleString()}` : ''}
+                  </div>
+                </div>
+                <button
+                  onClick={() => deleteSource(s.id)}
+                  aria-label="Revoke source"
+                  className="text-[#71717A] hover:text-[#E5484D] p-1 transition-colors duration-150 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* CHANNELS */}
+      {tab === 'channels' && (
+        <div className="space-y-4">
+          <form onSubmit={createChannel} className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
+            <h2 className="text-sm font-medium text-[#EDEDED]">Create channel</h2>
+            <div className="grid sm:grid-cols-4 gap-3">
+              <input
+                type="text"
+                required
+                value={chName}
+                onChange={(e) => {
+                  setChName(e.target.value);
+                  if (!chSlug) setChSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
+                }}
+                placeholder="Name"
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]"
+              />
+              <input
+                type="text"
+                required
+                value={chSlug}
+                onChange={(e) => setChSlug(e.target.value.toLowerCase())}
+                placeholder="slug"
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] font-mono text-[#EDEDED] placeholder-[#71717A]"
+              />
+              <input
+                type="text"
+                value={chDesc}
+                onChange={(e) => setChDesc(e.target.value)}
+                placeholder="Description"
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]"
+              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={chColor}
+                  onChange={(e) => setChColor(e.target.value)}
+                  className="w-9 h-9 bg-black border border-white/[0.08] rounded-lg cursor-pointer"
+                />
+                <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer">
+                  <input type="checkbox" checked={chSig} onChange={(e) => setChSig(e.target.checked)} className="accent-[#FF6B00]" />
+                  Signal backup
+                </label>
+              </div>
+            </div>
+            <button type="submit" className="h-9 inline-flex items-center gap-1.5 bg-[#FF6B00] hover:bg-[#e55f00] text-black text-[13px] font-medium px-4 rounded-lg cursor-pointer">
+              <Plus className="w-4 h-4" strokeWidth={1.5} />
+              Add channel
+            </button>
+          </form>
+
+          <div className="space-y-2.5">
+            {channels.map((ch) => {
+              const isEditing = editChId === ch.id;
+              return (
+                <div
+                  key={ch.id}
+                  className="relative overflow-hidden rounded-xl bg-[#111114] border border-white/[0.08] text-[13px]"
+                >
+                  <div
+                    className="absolute left-0 top-0 bottom-0 w-0.5"
+                    style={{ backgroundColor: isEditing ? editChColor : ch.color }}
+                  />
+
+                  {/* Header strip */}
+                  <div className="flex items-center justify-between gap-3 px-4 pl-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06]">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="font-medium text-[#EDEDED] truncate">{ch.name}</span>
+                      <span className="font-mono text-xs text-[#71717A] shrink-0">{ch.slug}</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startEditChannel(ch)}
+                        aria-label={`Edit ${ch.name}`}
+                        title="Edit channel"
+                        className={`w-7 h-7 rounded-md inline-flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+                          isEditing
+                            ? 'bg-[#FF6B00]/15 text-[#FF6B00]'
+                            : 'text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                      {ch.slug !== 'general' && (
+                        <button
+                          type="button"
+                          onClick={() => deleteChannel(ch.id)}
+                          aria-label={`Delete ${ch.name}`}
+                          title="Delete channel"
+                          className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[#71717A] hover:text-[#E5484D] hover:bg-[#E5484D]/10 transition-colors duration-150 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Body */}
+                  <div className="p-3.5 pl-5">
+                    {isEditing ? (
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="color"
+                            value={editChColor}
+                            onChange={(e) => setEditChColor(e.target.value)}
+                            className="w-9 h-9 bg-black border border-white/[0.08] rounded-lg cursor-pointer shrink-0 p-0.5"
+                          />
+                          <input
+                            type="text"
+                            value={editChName}
+                            onChange={(e) => setEditChName(e.target.value)}
+                            placeholder="Channel name"
+                            maxLength={40}
+                            className="flex-1 min-w-0 h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={editChDesc}
+                          onChange={(e) => setEditChDesc(e.target.value)}
+                          placeholder="Description"
+                          maxLength={200}
+                          className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editChSig}
+                              onChange={(e) => setEditChSig(e.target.checked)}
+                              className="accent-[#FF6B00]"
+                            />
+                            Signal backup
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditChId(null)}
+                              className="h-8 px-3 rounded-lg bg-[#18181C] text-xs text-[#A1A1A6] hover:text-[#EDEDED] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => saveEditChannel(ch.id)}
+                              className="h-8 px-3 rounded-lg bg-[#EDEDED] text-black text-xs font-medium cursor-pointer"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs text-[#71717A] min-w-0">{ch.description || 'No description'}</span>
+                        <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={ch.signal_fallback}
+                            onChange={() => toggleChannelSignal(ch)}
+                            className="accent-[#FF6B00]"
+                          />
+                          Signal backup
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* USERS */}
+      {tab === 'users' && (
+        <div className="space-y-4">
+          <form onSubmit={createUser} className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
+            <h2 className="text-sm font-medium text-[#EDEDED]">Add user</h2>
+            <div className="grid sm:grid-cols-3 gap-3">
+              <input type="text" required value={uName} onChange={(e) => setUName(e.target.value)} placeholder="Username" className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]" />
+              <input type="text" value={uDisplay} onChange={(e) => setUDisplay(e.target.value)} placeholder="Display name" className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]" />
+              <input type="password" required minLength={8} value={uPass} onChange={(e) => setUPass(e.target.value)} placeholder="Password (8+ characters)" className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]" />
+              <select value={uRole} onChange={(e) => setURole(e.target.value as 'member' | 'admin')} className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]">
+                <option value="member">Member (assigned channels)</option>
+                <option value="admin">Admin (all channels)</option>
+              </select>
+              <input type="tel" value={uSig} onChange={(e) => setUSig(e.target.value)} placeholder="Signal number (optional)" className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] font-mono text-[#EDEDED] placeholder-[#71717A]" />
+            </div>
+            <button type="submit" className="h-9 inline-flex items-center gap-1.5 bg-[#FF6B00] hover:bg-[#e55f00] text-black text-[13px] font-medium px-4 rounded-lg cursor-pointer">
+              <Plus className="w-4 h-4" strokeWidth={1.5} />
+              Create user
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            {users.map((u) => (
+              <div key={u.id} className="bg-[#111114] border border-white/[0.08] rounded-xl p-4 space-y-3 text-[13px]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-[#EDEDED]">{u.display_name}</span>
+                    <span className="font-mono text-xs text-[#71717A]">@{u.username}</span>
+                    <span className="font-mono text-xs text-[#A1A1A6]">{u.role}</span>
+                    <span className="font-mono text-xs text-[#71717A] tabular-nums">
+                      · {u.push_device_count || 0} devices
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => deleteUser(u.id)}
+                    aria-label="Remove user"
+                    className="text-[#71717A] hover:text-[#E5484D] p-1 transition-colors duration-150 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                </div>
+                {u.role === 'admin' ? (
+                  <p className="text-xs text-[#71717A]">All channels (admin)</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {channels.map((ch) => {
+                      const has = (u.channel_ids || []).includes(ch.id);
+                      return (
+                        <button
+                          key={ch.id}
+                          onClick={() => toggleUserChannel(u, ch.id)}
+                          className={`h-7 text-xs px-2.5 rounded-md border transition-colors duration-150 cursor-pointer ${
+                            has
+                              ? 'bg-[#EDEDED] text-black border-[#EDEDED] font-medium'
+                              : 'bg-black text-[#71717A] border-white/[0.08] hover:text-[#EDEDED]'
+                          }`}
+                        >
+                          {ch.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* DELIVERY */}
+      {tab === 'signal' && settings && (
+        <div className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-5 text-[13px]">
+          <h2 className="text-sm font-medium text-[#EDEDED]">Signal, SMS gateway, and message template</h2>
+
+          {/* Signal */}
+          <div className="space-y-3">
+            <label className="flex items-center gap-2.5 text-[#A1A1A6] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.signal_enabled === 'true'}
+                onChange={(e) => setSettings({ ...settings, signal_enabled: e.target.checked ? 'true' : 'false' })}
+                className="accent-[#FF6B00]"
+              />
+              Enable Signal backup delivery
+            </label>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">Signal API URL</label>
+                <input
+                  type="text"
+                  value={settings.signal_api_url}
+                  onChange={(e) => setSettings({ ...settings, signal_api_url: e.target.value })}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">Signal sender number</label>
+                <input
+                  type="tel"
+                  value={settings.signal_sender_number}
+                  onChange={(e) => setSettings({ ...settings, signal_sender_number: e.target.value })}
+                  placeholder="+15550001111"
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">Signal backup mode</label>
+                <select
+                  value={settings.signal_mode}
+                  onChange={(e) => setSettings({ ...settings, signal_mode: e.target.value })}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                >
+                  <option value="fallback">Fallback (when 0 push delivered)</option>
+                  <option value="critical_only">Mirror critical alerts</option>
+                  <option value="all">Mirror all firing alerts</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* SMS Gateway */}
+          <div className="space-y-3 pt-4 border-t border-white/[0.06]">
+            <label className="flex items-center gap-2.5 text-[#A1A1A6] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.sms_enabled === 'true'}
+                onChange={(e) => setSettings({ ...settings, sms_enabled: e.target.checked ? 'true' : 'false' })}
+                className="accent-[#FF6B00]"
+              />
+              Enable SMS gateway
+            </label>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">Provider</label>
+                <select
+                  value={settings.sms_provider || 'generic'}
+                  onChange={(e) => setSettings({ ...settings, sms_provider: e.target.value })}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                >
+                  <option value="generic">Generic HTTP / OAuth2 (JSON)</option>
+                  <option value="twilio">Twilio</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">SMS mode</label>
+                <select
+                  value={settings.sms_mode || 'critical_only'}
+                  onChange={(e) => setSettings({ ...settings, sms_mode: e.target.value })}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                >
+                  <option value="critical_only">Critical alerts only</option>
+                  <option value="fallback">Fallback (when 0 push delivered)</option>
+                  <option value="all">All firing alerts</option>
+                  <option value="off">Off</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">From number</label>
+                <input
+                  type="tel"
+                  value={settings.sms_from_number || ''}
+                  onChange={(e) => setSettings({ ...settings, sms_from_number: e.target.value })}
+                  placeholder="8015550100"
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">To number</label>
+                <input
+                  type="tel"
+                  value={settings.sms_to_number || ''}
+                  onChange={(e) => setSettings({ ...settings, sms_to_number: e.target.value })}
+                  placeholder="8015550199"
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                />
+              </div>
+            </div>
+
+            {settings.sms_provider === 'twilio' ? (
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-[#71717A] mb-1">Twilio Account SID</label>
+                  <input
+                    type="text"
+                    value={settings.sms_twilio_sid || ''}
+                    onChange={(e) => setSettings({ ...settings, sms_twilio_sid: e.target.value })}
+                    placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[#71717A] mb-1">Twilio Auth Token (env)</label>
+                  <div className="h-9 flex items-center bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs">
+                    <span className={settings.sms_has_twilio_token === 'true' ? 'text-[#4CC38A]' : 'text-[#71717A]'}>
+                      {settings.sms_has_twilio_token === 'true'
+                        ? 'SMS_TWILIO_TOKEN configured in .env'
+                        : 'Set SMS_TWILIO_TOKEN in .env'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-[#71717A] mb-1">SMS API URL (POST endpoint)</label>
+                    <input
+                      type="text"
+                      value={settings.sms_api_url || ''}
+                      onChange={(e) => setSettings({ ...settings, sms_api_url: e.target.value })}
+                      placeholder="https://api.example.com/v1/sms"
+                      className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#71717A] mb-1">Auth type</label>
+                    <select
+                      value={settings.sms_auth_type || 'oauth2'}
+                      onChange={(e) => setSettings({ ...settings, sms_auth_type: e.target.value })}
+                      className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                    >
+                      <option value="oauth2">OAuth2 (Client Credentials)</option>
+                      <option value="bearer">Bearer Token</option>
+                      <option value="basic">Basic Auth</option>
+                      <option value="none">None</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(settings.sms_auth_type || 'oauth2') === 'oauth2' && (
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-[#71717A] mb-1">OAuth Token URL</label>
+                      <input
+                        type="text"
+                        value={settings.sms_token_url || ''}
+                        onChange={(e) => setSettings({ ...settings, sms_token_url: e.target.value })}
+                        placeholder="https://api.example.com/auth/token"
+                        className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#71717A] mb-1">OAuth Scope</label>
+                      <input
+                        type="text"
+                        value={settings.sms_scope || ''}
+                        onChange={(e) => setSettings({ ...settings, sms_scope: e.target.value })}
+                        placeholder="sms:send"
+                        className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#71717A] mb-1">Client ID</label>
+                      <input
+                        type="text"
+                        value={settings.sms_client_id || ''}
+                        onChange={(e) => setSettings({ ...settings, sms_client_id: e.target.value })}
+                        placeholder="Client ID"
+                        className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#71717A] mb-1">Client Secret (env)</label>
+                      <div className="h-9 flex items-center bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs">
+                        <span className={settings.sms_has_secret === 'true' ? 'text-[#4CC38A]' : 'text-[#71717A]'}>
+                          {settings.sms_has_secret === 'true'
+                            ? 'SMS_CLIENT_SECRET configured in .env'
+                            : 'Set SMS_CLIENT_SECRET in .env'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {settings.sms_auth_type === 'bearer' && (
+                  <div>
+                    <label className="block text-xs text-[#71717A] mb-1">Bearer Token (env)</label>
+                    <div className="h-9 flex items-center bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs">
+                      <span className={settings.sms_has_api_token === 'true' ? 'text-[#4CC38A]' : 'text-[#71717A]'}>
+                        {settings.sms_has_api_token === 'true'
+                          ? 'SMS_API_TOKEN configured in .env'
+                          : 'Set SMS_API_TOKEN in .env'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {settings.sms_auth_type === 'basic' && (
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-[#71717A] mb-1">Username</label>
+                      <input
+                        type="text"
+                        value={settings.sms_basic_user || ''}
+                        onChange={(e) => setSettings({ ...settings, sms_basic_user: e.target.value })}
+                        placeholder="Username"
+                        className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[#71717A] mb-1">Password (env)</label>
+                      <div className="h-9 flex items-center bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs">
+                        <span className={settings.sms_has_basic_pass === 'true' ? 'text-[#4CC38A]' : 'text-[#71717A]'}>
+                          {settings.sms_has_basic_pass === 'true'
+                            ? 'SMS_BASIC_PASS configured in .env'
+                            : 'Set SMS_BASIC_PASS in .env'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs text-[#71717A] mb-1">JSON payload template</label>
+                  <textarea
+                    rows={2}
+                    value={settings.sms_payload_template || ''}
+                    onChange={(e) => setSettings({ ...settings, sms_payload_template: e.target.value })}
+                    placeholder='{"fromNumber": "{from}", "toNumber": "{to}", "message": "{message}"}'
+                    className="w-full bg-black border border-white/[0.08] rounded-lg p-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                  />
+                  <p className="text-xs text-[#71717A] mt-1 font-mono">
+                    Placeholders: {'{from}'} {'{to}'} {'{message}'}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Template & Retention */}
+          <div className="space-y-3 pt-4 border-t border-white/[0.06]">
+            <div>
+              <label className="block text-xs text-[#71717A] mb-1">Message template (Signal &amp; SMS)</label>
+              <textarea
+                rows={3}
+                maxLength={500}
+                value={settings.message_template || ''}
+                onChange={(e) => setSettings({ ...settings, message_template: e.target.value })}
+                placeholder={'[{severity}] #{channel} — {title}\n{message}'}
+                className="w-full bg-black border border-white/[0.08] rounded-lg p-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+              />
+              <p className="text-xs text-[#71717A] mt-1 font-mono">
+                Placeholders: {'{severity}'} {'{channel}'} {'{source}'} {'{title}'} {'{message}'} {'{url}'}
+              </p>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3 max-w-sm">
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">Dedup (sec)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={settings.dedup_window_sec}
+                  onChange={(e) => setSettings({ ...settings, dedup_window_sec: e.target.value })}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">Retention (days)</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={settings.retention_days}
+                  onChange={(e) => setSettings({ ...settings, retention_days: e.target.value })}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] tabular-nums"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-white/[0.06]">
+            <button onClick={saveSettings} className="h-9 bg-[#FF6B00] hover:bg-[#e55f00] text-black font-medium px-4 rounded-lg cursor-pointer">
+              Save settings
+            </button>
+            <input
+              type="tel"
+              value={sigTestRecipient}
+              onChange={(e) => setSigTestRecipient(e.target.value)}
+              placeholder="Test recipient number"
+              className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
+            />
+            <button onClick={testSignal} className="h-9 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#EDEDED] px-3 rounded-lg cursor-pointer">
+              Send test Signal
+            </button>
+            <button onClick={testSms} className="h-9 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#EDEDED] px-3 rounded-lg cursor-pointer">
+              Send test SMS
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* BRANDING */}
+      {tab === 'branding' && settings && (
+        <div className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-5 text-[13px]">
+          <div>
+            <h2 className="text-sm font-medium text-[#EDEDED]">Branding &amp; appearance</h2>
+            <p className="text-xs text-[#71717A] mt-0.5">
+              Customize the app name, tagline, logo, and theme colors for all users
+            </p>
+          </div>
+
+          {/* Live Preview */}
+          <div
+            className="border border-white/[0.08] rounded-xl p-4 flex items-center justify-between gap-4"
+            style={{ backgroundColor: settings.bg_color || '#000000' }}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={brand.logo_url || '/icons/icon-96x96.png'}
+                alt="Preview logo"
+                className="w-10 h-10 rounded-lg border border-white/[0.08] object-contain shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#EDEDED] truncate">
+                  {settings.app_name || 'Rookery'}
+                </div>
+                <div className="text-xs text-[#71717A] truncate">
+                  {settings.app_tagline || 'Self-hosted alert hub and incident routing'}
+                </div>
+              </div>
+            </div>
+            <span
+              className="shrink-0 h-8 inline-flex items-center px-3 rounded-lg text-xs font-medium text-black"
+              style={{ backgroundColor: settings.accent_color || '#FF6B00' }}
+            >
+              Accent
+            </span>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-[#71717A] mb-1">App name</label>
+              <input
+                type="text"
+                maxLength={40}
+                value={settings.app_name || ''}
+                onChange={(e) => setSettings({ ...settings, app_name: e.target.value })}
+                placeholder="Rookery"
+                className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-[#71717A] mb-1">Tagline</label>
+              <input
+                type="text"
+                maxLength={120}
+                value={settings.app_tagline || ''}
+                onChange={(e) => setSettings({ ...settings, app_tagline: e.target.value })}
+                placeholder="Self-hosted alert hub and incident routing"
+                className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+              />
+            </div>
+          </div>
+
+          <div className="grid sm:grid-cols-3 gap-3">
+            {([
+              ['accent_color', 'Accent color', '#FF6B00'],
+              ['bg_color', 'Background color', '#000000'],
+              ['card_color', 'Card color', '#111114'],
+            ] as const).map(([key, label, fallback]) => (
+              <div key={key}>
+                <label className="block text-xs text-[#71717A] mb-1">{label}</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={settings[key] || fallback}
+                    onChange={(e) => setSettings({ ...settings, [key]: e.target.value })}
+                    className="w-9 h-9 bg-black border border-white/[0.08] rounded-lg cursor-pointer shrink-0"
+                  />
+                  <input
+                    type="text"
+                    value={settings[key] || fallback}
+                    onChange={(e) => setSettings({ ...settings, [key]: e.target.value })}
+                    placeholder={fallback}
+                    className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED]"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-white/[0.06]">
+            <label className="h-9 inline-flex items-center gap-1.5 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#EDEDED] px-3 rounded-lg cursor-pointer">
+              <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
+              {logoBusy ? 'Uploading…' : 'Upload logo'}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                onChange={uploadLogo}
+                className="hidden"
+                disabled={logoBusy}
+              />
+            </label>
+            {brand.has_logo && (
+              <button
+                onClick={removeLogo}
+                className="h-9 bg-[#18181C] hover:bg-[#E5484D]/15 border border-white/[0.08] text-[#A1A1A6] hover:text-[#E5484D] px-3 rounded-lg cursor-pointer"
+              >
+                Remove logo
+              </button>
+            )}
+            <button onClick={saveSettings} className="h-9 bg-[#FF6B00] hover:bg-[#e55f00] text-black font-medium px-4 rounded-lg cursor-pointer">
+              Save branding
+            </button>
+            <button
+              onClick={resetBranding}
+              className="h-9 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#A1A1A6] hover:text-[#EDEDED] px-3 rounded-lg cursor-pointer"
+            >
+              Reset defaults
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,52 @@
+services:
+  rookery:
+    image: ghcr.io/wheeler-colton/rookery:latest
+    container_name: rookery
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      - TZ=${TZ:-UTC}
+      - APP_URL=${APP_URL:-http://localhost:8000}
+      - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:alerts@example.com}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - JWT_SECRET=${JWT_SECRET:-}
+      # Optional Signal backup (enable with: docker compose --profile signal up -d)
+      - SIGNAL_API_URL=${SIGNAL_API_URL:-http://signal-api:8080}
+      - SIGNAL_SENDER_NUMBER=${SIGNAL_SENDER_NUMBER:-}
+      # Optional SMS / Texting gateway (secrets are read strictly from .env, never stored in SQLite)
+      - SMS_ENABLED=${SMS_ENABLED:-false}
+      - SMS_API_URL=${SMS_API_URL:-}
+      - SMS_TOKEN_URL=${SMS_TOKEN_URL:-}
+      - SMS_CLIENT_ID=${SMS_CLIENT_ID:-}
+      - SMS_CLIENT_SECRET=${SMS_CLIENT_SECRET:-}
+      - SMS_SCOPE=${SMS_SCOPE:-sms:send}
+      - SMS_API_TOKEN=${SMS_API_TOKEN:-}
+      - SMS_BASIC_PASS=${SMS_BASIC_PASS:-}
+      - SMS_TWILIO_TOKEN=${SMS_TWILIO_TOKEN:-}
+      - SMS_FROM_NUMBER=${SMS_FROM_NUMBER:-}
+      - SMS_TO_NUMBER=${SMS_TO_NUMBER:-}
+      - SMS_MODE=${SMS_MODE:-critical_only}
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  signal-api:
+    image: bbernhard/signal-cli-rest-api:latest
+    container_name: rookery-signal
+    restart: unless-stopped
+    profiles:
+      - signal
+    environment:
+      - MODE=json-rpc
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./data/signal:/home/.local/share/signal-cli
