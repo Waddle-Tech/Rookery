@@ -33,9 +33,58 @@
 
 ---
 
-## Quick Start (Docker Compose)
+## Quick Start
 
-### 1. Download Compose and `.env`
+### Option A — One-line Docker run
+
+```bash
+docker run -d \
+  --name rookery \
+  --restart unless-stopped \
+  -p 8000:8000 \
+  -v rookery-data:/data \
+  -e APP_URL=http://localhost:8000 \
+  -e ADMIN_USERNAME=admin \
+  -e ADMIN_PASSWORD=your-strong-password \
+  -e TZ=UTC \
+  ghcr.io/waddle-tech/rookery:latest
+```
+
+| Flag | Description |
+|---|---|
+| `-p 8000:8000` | Host port → container port (change left side if `8000` is busy) |
+| `-v rookery-data:/data` | Persistent volume for SQLite DB, VAPID keys, and uploaded logo |
+| `-e APP_URL` | Exact browser URL (use `https://...` in production for Web Push) |
+| `-e ADMIN_USERNAME` | Initial admin username (default `admin`) |
+| `-e ADMIN_PASSWORD` | Initial admin password (leave out to auto-generate in `docker logs rookery`) |
+| `-e TZ` | Timezone used for Quiet Hours (e.g., `America/Denver`) |
+| `--env-file .env` | Optional: load SMS / Signal settings from a local `.env` file |
+
+### Option B — Docker Compose
+
+Minimal copy-pasteable `docker-compose.yml`:
+
+```yaml
+services:
+  rookery:
+    image: ghcr.io/waddle-tech/rookery:latest
+    container_name: rookery
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=UTC
+      - APP_URL=https://alerts.yourdomain.com
+      - VAPID_SUBJECT=mailto:you@yourdomain.com
+      - ADMIN_USERNAME=admin
+      - ADMIN_PASSWORD=your-strong-password
+    volumes:
+      - ./data:/data
+```
+
+Or download the full `docker-compose.yml` + `.env.example` (includes optional SMS and Signal backup variables):
 
 ```bash
 mkdir rookery && cd rookery
@@ -44,21 +93,7 @@ curl -fsSL https://raw.githubusercontent.com/Waddle-Tech/Rookery/main/.env.examp
 chmod 600 .env
 ```
 
-### 2. Edit `.env`
-
-Set at minimum:
-
-```env
-APP_URL=https://alerts.yourdomain.com
-VAPID_SUBJECT=mailto:you@yourdomain.com
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=your-strong-password
-TZ=America/Denver
-```
-
-> If you leave `ADMIN_PASSWORD` blank, Rookery generates a random bootstrap password and prints it once in `docker logs rookery`.
-
-### 3. Start Rookery
+Edit `.env` (`APP_URL`, `VAPID_SUBJECT`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `TZ`), then start:
 
 ```bash
 docker compose pull
