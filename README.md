@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-4CC38A" />
+  <img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-4CC38A" />
   <img alt="Docker" src="https://img.shields.io/badge/docker-ghcr.io-2496ED" />
   <img alt="PWA" src="https://img.shields.io/badge/PWA-Web%20Push%20(VAPID)-FF6B00" />
 </p>
@@ -82,6 +82,24 @@ services:
       - ADMIN_PASSWORD=your-strong-password
     volumes:
       - ./data:/data
+
+  # Optional built-in HTTPS reverse proxy (enable with: docker compose --profile proxy up -d)
+  caddy:
+    image: caddy:2-alpine
+    container_name: rookery-proxy
+    restart: unless-stopped
+    profiles:
+      - proxy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    command: ["caddy", "reverse-proxy", "--from", "alerts.yourdomain.com", "--to", "rookery:8000"]
+    volumes:
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+    depends_on:
+      - rookery
 ```
 
 Or download the full `docker-compose.yml` + `.env.example` (includes optional SMS and Signal backup variables):
@@ -120,7 +138,13 @@ Put Rookery behind a reverse proxy forwarding to port `8000`, and set **`APP_URL
 
 ### Reverse Proxy Examples
 
-#### Caddy (simplest — automatic HTTPS & SSE)
+#### Built-in Caddy proxy (included in `docker-compose.yml`)
+Set `APP_DOMAIN=alerts.yourdomain.com` and `APP_URL=https://alerts.yourdomain.com` in `.env`, ensure ports `80` and `443` point to your host, then run:
+```bash
+docker compose --profile proxy up -d
+```
+
+#### External Caddy (automatic HTTPS & SSE)
 ```caddyfile
 alerts.yourdomain.com {
     reverse_proxy rookery:8000
@@ -388,4 +412,4 @@ docker build -t rookery:local .
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+GNU AGPLv3 — see [LICENSE](LICENSE).

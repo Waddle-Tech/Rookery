@@ -5,6 +5,8 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    # Expose port 8000 for local testing or external reverse proxies (Nginx/NPM/Traefik/Cloudflare Tunnel).
+    # Or enable the built-in Caddy HTTPS proxy below with: docker compose --profile proxy up -d
     ports:
       - "${PORT:-8000}:8000"
     environment:
@@ -38,6 +40,25 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # Optional built-in Caddy reverse proxy for automatic HTTPS (required for Web Push on phones)
+  # Enable with: docker compose --profile proxy up -d
+  caddy:
+    image: caddy:2-alpine
+    container_name: rookery-proxy
+    restart: unless-stopped
+    profiles:
+      - proxy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    command: ["caddy", "reverse-proxy", "--from", "${APP_DOMAIN:-alerts.example.com}", "--to", "rookery:8000"]
+    volumes:
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+    depends_on:
+      - rookery
 
   signal-api:
     image: bbernhard/signal-cli-rest-api:latest
