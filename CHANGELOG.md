@@ -3,6 +3,13 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.9] - 2026-12-30
+
+### Changed
+- **Configuration mode slim top banner:** Replaced the footer Maintenance pill with a compact icon-first top banner across alert cards (`Configuration mode` on left; `Push`, clickable `SMS`, and clickable `Signal` chips on right). Clicking `SMS` or `Signal` disables that delivery for matching alerts immediately while always keeping `Push` visible.
+- **Settings callout (`Admin → Webhook sources`):** Added a clear amber callout box explaining that while in **Configuration mode**, SMS and Signal messages are held and each card only shows what it would have sent.
+- Bumped application version to `1.1.9`.
+
 ## [1.1.8] - 2026-12-30
 
 ### Changed

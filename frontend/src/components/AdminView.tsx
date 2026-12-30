@@ -247,7 +247,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
         body: JSON.stringify({ maintenance_mode: !s.maintenance_mode }),
       });
       await loadAll();
-      notify(s.maintenance_mode ? `${s.name} set to Live` : `${s.name} set to Maintenance (dry-run)`);
+      notify(s.maintenance_mode ? `${s.name} set to Live` : `${s.name} set to Configuration mode`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to update source', true);
     }
@@ -506,10 +506,10 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
             </div>
           )}
 
-          <div className="space-y-2">
-            <p className="text-xs text-[#71717A] px-1">
-              Toggle <strong className="text-[#A1A1A6]">Maintenance</strong> on a source to hold real SMS &amp; Signal sends while showing what would have been sent on each alert card.
-            </p>
+          <div className="space-y-2.5">
+            <div className="rounded-lg border border-[#FF6B00]/25 bg-[#FF6B00]/[0.07] px-3.5 py-2.5 text-xs text-[#D4D4D8] leading-relaxed">
+              When running in <strong className="text-[#FF6B00]">Configuration mode</strong>, SMS and Signal messages are held — each alert card only shows what it would have sent so you can dial in rules safely before switching back to <strong className="text-[#EDEDED]">Live</strong>.
+            </div>
             {sources.map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-3 bg-[#111114] border border-white/[0.08] rounded-xl px-4 py-3 text-[13px]">
                 <div className="min-w-0">
@@ -526,7 +526,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                     title={
                       s.maintenance_mode
                         ? 'Click to resume live SMS & Signal delivery'
-                        : 'Click to enable Maintenance mode (holds SMS & Signal and previews what would send)'
+                        : 'Click to enable Configuration mode — holds SMS & Signal and previews what would send'
                     }
                     className={`h-7 inline-flex items-center gap-1.5 text-xs font-medium px-2.5 rounded-md border transition-colors duration-150 cursor-pointer ${
                       s.maintenance_mode
@@ -537,12 +537,12 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                     {s.maintenance_mode ? (
                       <>
                         <Wrench className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                        Maintenance (holding SMS/Signal)
+                        Configuration mode
                       </>
                     ) : (
                       <>
                         <span className="w-1.5 h-1.5 rounded-full bg-[#30A46C] shrink-0" />
-                        Live · Dry-run off
+                        Live
                       </>
                     )}
                   </button>
@@ -1339,7 +1339,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-[#EDEDED]">Rookery</span>
                   <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8]">
-                    v{about?.version || '1.1.8'}
+                    v{about?.version || '1.1.9'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1 text-xs">
@@ -1363,7 +1363,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                     </span>
                   ) : (
                     <span className="text-[#A1A1A6]">
-                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.8'}`}
+                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.9'}`}
                     </span>
                   )}
                 </div>

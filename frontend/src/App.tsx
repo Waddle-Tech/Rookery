@@ -205,6 +205,22 @@ export default function App() {
     }
   };
 
+  const handleSuppressSignal = async (alert: AlertItem) => {
+    try {
+      await api('/api/v1/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel_id: alert.channel_id,
+          match_text: alert.title,
+          signal_action: 'suppress',
+        }),
+      });
+      notify('Signal suppressed for matching alerts');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to add Signal rule', true);
+    }
+  };
+
   const handleDelete = async (id: number) => {
     await api(`/api/v1/alerts/${id}`, { method: 'DELETE' });
     await Promise.all([loadAlerts(), loadChannels()]);
@@ -246,7 +262,7 @@ export default function App() {
   }
 
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
-  const versionLabel = `v${about?.version || '1.1.8'}`;
+  const versionLabel = `v${about?.version || '1.1.9'}`;
   const openView = (next: View) => {
     if (next === 'admin') {
       setActiveAdminTab('sources');
@@ -522,6 +538,7 @@ export default function App() {
             onResolve={handleResolve}
             onIgnore={handleIgnore}
             onSuppressSms={handleSuppressSms}
+            onSuppressSignal={handleSuppressSignal}
             onDelete={handleDelete}
             onSendTest={handleTestAlert}
             liveConnected={liveConnected}

@@ -8,10 +8,12 @@ import {
   ExternalLink,
   Eye,
   Folder,
+  MessageSquare,
   MessageSquareOff,
   Search,
   Send,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 
 interface Props {
@@ -30,6 +32,7 @@ interface Props {
   onResolve: (id: number) => void;
   onIgnore: (id: number) => void;
   onSuppressSms: (alert: AlertItem) => void;
+  onSuppressSignal: (alert: AlertItem) => void;
   onDelete: (id: number) => void;
   onSendTest: () => void;
   liveConnected: boolean;
@@ -69,11 +72,13 @@ export const FeedView: React.FC<Props> = ({
   onResolve,
   onIgnore,
   onSuppressSms,
+  onSuppressSignal,
   onDelete,
   onSendTest,
   liveConnected,
 }) => {
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [suppressed, setSuppressed] = useState<Record<string, boolean>>({});
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
   const activeChannelObj = channels.find((c) => c.slug === selectedChannel);
   const activeFolder = selectedChannel.startsWith('folder:') ? selectedChannel.slice('folder:'.length) : null;
@@ -236,6 +241,57 @@ export const FeedView: React.FC<Props> = ({
                 }`}
               >
                 <div className={`absolute left-0 top-0 bottom-0 w-0.5 ${isResolved ? 'bg-[#4CC38A]' : st.bar}`} />
+                {alert.would_notify && alert.would_notify.startsWith('maintenance:') && (() => {
+                  const targets = alert.would_notify
+                    .slice('maintenance:'.length)
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter((s) => s && s !== 'none');
+                  const showSms = targets.includes('SMS') && !suppressed[`${alert.id}:sms`];
+                  const showSig = targets.includes('Signal') && !suppressed[`${alert.id}:signal`];
+                  return (
+                    <div className="h-7 px-4 pl-5 flex items-center justify-between gap-2 bg-[#141418] border-b border-white/[0.06] text-xs">
+                      <span className="inline-flex items-center gap-1.5 text-[#A1A1A6] font-medium truncate">
+                        <Wrench className="w-3 h-3 text-[#FF6B00] shrink-0" strokeWidth={1.6} />
+                        <span className="truncate">Configuration mode</span>
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0 font-mono">
+                        <span className="inline-flex items-center gap-1 text-[#A1A1A6]">
+                          <Bell className="w-3 h-3 shrink-0" strokeWidth={1.6} />
+                          Push
+                        </span>
+                        {showSms && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSuppressed((prev) => ({ ...prev, [`${alert.id}:sms`]: true }));
+                              onSuppressSms(alert);
+                            }}
+                            title="Click to disable SMS for this alert"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00]/25 transition-colors duration-150 cursor-pointer"
+                          >
+                            <MessageSquare className="w-3 h-3 shrink-0" strokeWidth={1.6} />
+                            SMS
+                          </button>
+                        )}
+                        {showSig && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSuppressed((prev) => ({ ...prev, [`${alert.id}:signal`]: true }));
+                              onSuppressSignal(alert);
+                            }}
+                            title="Click to disable Signal for this alert"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00]/25 transition-colors duration-150 cursor-pointer"
+                          >
+                            <Send className="w-3 h-3 shrink-0" strokeWidth={1.6} />
+                            Signal
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })()}
                 <div className="p-4 pl-5">
                   <div className="flex items-start justify-between gap-4">
                     <button
@@ -277,23 +333,6 @@ export const FeedView: React.FC<Props> = ({
                   {/* Meta & Actions */}
                   <div className="flex flex-wrap items-center justify-between gap-2 mt-3 pt-3 border-t border-white/[0.06]">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {alert.would_notify && alert.would_notify.startsWith('maintenance:') && (() => {
-                        const raw = alert.would_notify.slice('maintenance:'.length);
-                        const isNone = !raw || raw === 'none';
-                        return (
-                          <span
-                            className={`font-mono text-xs px-2 py-0.5 rounded-md border ${
-                              isNone
-                                ? 'bg-white/[0.04] border-white/[0.08] text-[#71717A]'
-                                : 'bg-[#FF6B00]/12 border-[#FF6B00]/30 text-[#FF6B00]'
-                            }`}
-                          >
-                            {isNone
-                              ? 'Maintenance · No text/Signal'
-                              : `Maintenance · Would send: ${raw.split(',').join(' · ')}`}
-                          </span>
-                        );
-                      })()}
                       {alert.tags.map((tag) => (
                         <span
                           key={tag}
