@@ -189,7 +189,7 @@ Verify it's healthy:
 
 ```bash
 curl http://localhost:8000/api/health
-# {"status":"ok","service":"rookery","version":"1.1.1"}
+# {"status":"ok","service":"rookery","version":"1.1.2"}
 ```
 
 Open `APP_URL` in your browser and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
@@ -553,6 +553,7 @@ Open **Admin → Branding** to customize your instance without editing files:
 - **App name** & **Tagline** (updates login screen, sidebar, mobile header, and browser tab title)
 - **Logo upload** (PNG, JPEG, WebP, or SVG up to 2 MB; SVGs are served with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`)
 - **Accent, Background, and Card colors** with live preview and one-click reset
+- **Persistent across upgrades:** All branding settings, uploaded logos (`./data/brand_logo.*`), the dynamic PWA manifest (`/manifest.webmanifest`), and optional custom icon overrides in `./data/icons/` (e.g., monochrome `badge-96x96.png`, `apple-touch-icon.png`, `favicon-32x32.png`) live in `./data/` and survive every container upgrade.
 
 ---
 

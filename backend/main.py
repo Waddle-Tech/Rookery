@@ -126,7 +126,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Rookery", version="1.1.1", lifespan=lifespan)
+app = FastAPI(title="Rookery", version="1.1.2", lifespan=lifespan)
 
 
 # --- Pydantic Models ---
@@ -290,7 +290,7 @@ async def _transition_alert(alert_id: int, new_status: str, user: dict[str, Any]
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "service": "rookery", "version": "1.1.1"}
+    return {"status": "ok", "service": "rookery", "version": "1.1.2"}
 
 
 # --- Auth ---
@@ -1537,12 +1537,101 @@ def delete_brand_logo(admin: dict[str, Any] = Depends(require_admin)) -> dict[st
     return {"status": "deleted"}
 
 
+# --- Dynamic PWA Manifest & Persistent Icons ---
+
+_BRAND_FALLBACK_ICONS = {
+    "apple-touch-icon.png",
+    "favicon-32x32.png",
+    "icon-96x96.png",
+    "icon-192x192.png",
+    "icon-512x512.png",
+}
+
+
+def _serve_icon_file(path: Path) -> FileResponse:
+    ext = path.suffix.lstrip(".").lower()
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if ext == "svg":
+        headers["Content-Security-Policy"] = "sandbox"
+    return FileResponse(
+        str(path),
+        media_type=LOGO_EXT_MIME.get(ext, "application/octet-stream"),
+        headers=headers,
+    )
+
+
+@app.get("/manifest.webmanifest")
+def get_manifest() -> JSONResponse:
+    with db_conn() as conn:
+        settings = get_settings(conn)
+    app_name = settings.get("app_name") or "Rookery"
+    app_tagline = settings.get("app_tagline") or "Self-hosted alert hub and incident routing"
+    bg_color = settings.get("bg_color") or "#000000"
+    logo = _find_brand_logo()
+    ver = settings.get("logo_updated_at", "")
+    if logo:
+        ext = logo.suffix.lstrip(".").lower()
+        mime = LOGO_EXT_MIME.get(ext, "image/png")
+        logo_src = f"/api/v1/brand/logo?v={ver}" if ver else "/api/v1/brand/logo"
+        icons = [
+            {"src": logo_src, "sizes": "192x192", "type": mime, "purpose": "any maskable"},
+            {"src": logo_src, "sizes": "512x512", "type": mime, "purpose": "any maskable"},
+        ]
+    else:
+        icons = [
+            {"src": "/icons/icon-192x192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+            {"src": "/icons/icon-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+        ]
+    manifest = {
+        "name": app_name,
+        "short_name": app_name[:12] if len(app_name) > 12 else app_name,
+        "description": app_tagline,
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "orientation": "portrait-primary",
+        "background_color": bg_color,
+        "theme_color": bg_color,
+        "icons": icons,
+    }
+    return JSONResponse(
+        manifest,
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/icons/{icon_name:path}")
+def get_icon(icon_name: str):
+    if not icon_name or ".." in Path(icon_name).parts:
+        raise HTTPException(status_code=404, detail="Icon not found")
+    # 1. Explicit persistent override under /data/icons/
+    custom_root = (DATA_DIR / "icons").resolve()
+    custom_file = (custom_root / icon_name).resolve()
+    if custom_root in custom_file.parents and custom_file.is_file():
+        return _serve_icon_file(custom_file)
+    # 2. Fall back to uploaded /data/brand_logo.* for app icons (never badge-96x96.png)
+    if icon_name in _BRAND_FALLBACK_ICONS:
+        logo = _find_brand_logo()
+        if logo and logo.is_file():
+            ext = logo.suffix.lstrip(".").lower()
+            if icon_name.startswith("icon-") or ext in ("png", "jpg", "webp"):
+                return _serve_icon_file(logo)
+    # 3. Built-in static fallback
+    static_root = (STATIC_DIR / "icons").resolve()
+    static_file = (static_root / icon_name).resolve()
+    if static_root in static_file.parents and static_file.is_file():
+        return _serve_icon_file(static_file)
+    raise HTTPException(status_code=404, detail="Icon not found")
+
+
 # --- Static PWA & SPA Fallback ---
 
 if (STATIC_DIR / "assets").exists():
     app.mount("/assets", StaticFiles(directory=str(STATIC_DIR / "assets")), name="assets")
-if (STATIC_DIR / "icons").exists():
-    app.mount("/icons", StaticFiles(directory=str(STATIC_DIR / "icons")), name="icons")
 
 
 @app.get("/{full_path:path}")

@@ -3,6 +3,14 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-12-30
+
+### Fixed
+- **Upgrade-safe branding & PWA icons:**
+  - `/manifest.webmanifest` is now served dynamically from SQLite branding settings (`app_name`, `app_tagline`, `bg_color`) and `/data/brand_logo.*`, so installed PWA names, colors, and icons survive every container upgrade.
+  - `/icons/{name}` now resolves in order: `./data/icons/{name}` → `./data/brand_logo.*` (for app icons, keeping `badge-96x96.png` monochrome unless explicitly overridden in `./data/icons/`) → built-in static defaults.
+  - Bumped application version to `1.1.2` (`/api/health`, FastAPI metadata, and frontend `package.json`).
+
 ## [1.1.1] - 2026-12-30
 
 ### Added
