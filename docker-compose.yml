@@ -21,6 +21,7 @@ services:
       - .env
     environment:
       - TZ=${TZ:-UTC}
+      - DATA_DIR=/data
       - APP_URL=${APP_URL:-http://localhost:8000}
       - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:alerts@example.com}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
