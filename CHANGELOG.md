@@ -1,0 +1,43 @@
+# Changelog
+
+All notable changes to Rookery are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [1.1.0] - 2026-12-30
+
+### Added
+- **Passkeys (WebAuthn / FIDO2):**
+  - Sign in with Face ID, Touch ID, Android biometrics, or hardware security keys via the new **Sign in with Passkey** button on the login screen (supports discoverable/usernameless login).
+  - Manage passkeys under **Preferences → Passkeys** (add with custom label, view last-used date, and remove).
+  - Single-use 5-minute WebAuthn challenges and `sign_count` verification via `webauthn` (`backend/sso.py`).
+  - Zero new frontend npm dependencies (native browser WebAuthn API in `frontend/src/webauthn.ts`).
+- **OIDC Single Sign-On:**
+  - OpenID Connect Authorization Code Flow with **PKCE (`S256`)**, `HttpOnly` signed `state`/`nonce` cookie, and full JWKS ID token verification via `PyJWT`.
+  - Compatible with Authentik, Pocket ID, Authelia, Keycloak, Google, and any standards-compliant OIDC provider.
+  - Strictly `.env`-configured (`OIDC_ENABLED`, `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_SCOPES`, `OIDC_DISPLAY_NAME`, `OIDC_AUTO_PROVISION`, `OIDC_ADMIN_GROUP`) — client secrets are never stored in SQLite.
+  - Callback URI: `https://<your-domain>/api/v1/auth/oidc/callback`.
+  - Automatic account linking by `oidc_sub` or matching username/email, optional auto-provisioning, and optional admin group mapping.
+- **Documentation & Compose:**
+  - Added `OIDC_*` variables to `docker-compose.yml` and `.env.example`, plus setup instructions in `README.md`.
+  - Added step-by-step **Signal Backup** setup instructions covering both the server sidecar and phone recipient setup, plus `HTTP 429` rate-limit challenge troubleshooting.
+  - Added the optional `signal-api` sidecar to the inline Docker Compose example in `README.md`.
+
+### Changed
+- Updated iOS, Android, and desktop PWA wording across `README.md`, `backend/main.py`, and `PreferencesView.tsx`.
+- Added explicit detection for non-Safari iOS browsers (such as Firefox for iOS) to guide users to open Rookery in Safari before **Add to Home Screen**.
+- Bumped application version to `1.1.0` (`/api/health`, FastAPI metadata, and frontend `package.json`).
+
+### Security
+- Added unique `oidc_sub` index migration on `users` and `passkeys` table with cascade delete.
+- OIDC secrets remain exclusively in `.env` and are never exposed through any API endpoint.
+
+## [1.0.0] - 2026-12-28
+
+### Added
+- Initial public release of **Rookery** under GNU AGPLv3.
+- Real-time alert feed (SSE), deduplication, active-only default view, Seen (eyeball), Resolve, and Ignore rules.
+- Native Web Push (VAPID) PWA for iOS (16.4+), Android, and desktop.
+- Multi-provider SMS gateway (`Generic HTTP / OAuth2 / Bearer / Basic` JSON + `Twilio`) with `.env`-only secrets and customizable message templates.
+- Optional Signal backup sidecar (`signal-cli-rest-api`, `--profile signal`).
+- Optional built-in Traefik v3 reverse proxy (`--profile proxy`).
+- Admin branding customization (app name, tagline, logo upload, and theme colors).
