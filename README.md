@@ -177,7 +177,7 @@ curl -fsSL https://raw.githubusercontent.com/Waddle-Tech/Rookery/main/config.exa
 chmod 600 ./data/config.yaml
 ```
 
-Configuration precedence is: **non-empty environment variables → `./data/config.yaml` → built-in defaults**. Existing `.env`-only setups keep working without changes.
+Configuration precedence is: **non-empty environment variables → `./data/config.yaml` (with `${VAR}` / `${VAR:-default}` expansion from `.env`) → built-in defaults**. Keep all secrets strictly in `.env` (`chmod 600 .env`) and reference them with `${SECRET_NAME}` inside `config.yaml`.
 
 Edit `.env` (`APP_URL`, `VAPID_SUBJECT`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `TZ`), then start:
 
@@ -191,7 +191,7 @@ Verify it's healthy:
 
 ```bash
 curl http://localhost:8000/api/health
-# {"status":"ok","service":"rookery","version":"1.1.4"}
+# {"status":"ok","service":"rookery","version":"1.1.5"}
 ```
 
 Open `APP_URL` in your browser and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.

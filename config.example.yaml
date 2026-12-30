@@ -1,10 +1,11 @@
-# Rookery configuration file (optional)
-# Save as ./data/config.yaml and restrict permissions: chmod 600 ./data/config.yaml
+# Rookery configuration file (optional — keep secrets in .env!)
+# Save as ./data/config.yaml
 #
 # - Every section and key below is optional; delete or comment out what you don't use.
+# - Use ${VAR} or ${VAR:-default} to import secrets from your .env file (loaded via env_file).
+#   That keeps config.yaml 100% secret-free and safe to back up or share.
 # - Non-empty environment variables always override values set in this file.
-# - Secrets (SMS, OIDC, JWT, VAPID) are read only from here or env vars and are
-#   NEVER stored in the SQLite database.
+# - Secrets (SMS, OIDC, JWT, VAPID) are NEVER stored in the SQLite database.
 # - Restart Rookery after editing: docker compose restart rookery
 
 # --- Core App Settings ---
@@ -21,15 +22,13 @@ vapid_subject: mailto:alerts@example.com
 # Defaults to true when app_url starts with https://, false otherwise.
 # cookie_secure: true
 
-# Optional fixed JWT signing secret. Leave blank/commented to auto-generate and
-# persist in ./data/jwt.secret on first startup.
-# jwt_secret: ""
+# Optional fixed JWT signing secret (leave blank/commented to auto-generate in ./data/jwt.secret).
+# jwt_secret: "${JWT_SECRET}"
 
 # --- Initial Admin Account (used only on first startup) ---
 admin:
   username: admin
-  # Leave blank/commented to auto-generate a bootstrap password in container logs.
-  password: ""
+  password: "${ADMIN_PASSWORD}"
 
 # --- Optional Signal Backup (docker compose --profile signal up -d) ---
 signal:
@@ -49,24 +48,24 @@ sms:
   # Option A: Generic HTTP / OAuth2 / Bearer / Basic (JSON)
   api_url: ""
   token_url: ""
-  client_id: ""
-  client_secret: ""
+  client_id: "${SMS_CLIENT_ID}"
+  client_secret: "${SMS_CLIENT_SECRET}"
   scope: sms:send
   # Static Bearer token (for Bearer auth):
-  api_token: ""
+  api_token: "${SMS_API_TOKEN}"
   # HTTP Basic password (username is configured in Admin -> Delivery):
-  basic_pass: ""
+  basic_pass: "${SMS_BASIC_PASS}"
 
   # Option B: Twilio (set Provider to Twilio and Account SID in Admin -> Delivery)
-  twilio_token: ""
+  twilio_token: "${SMS_TWILIO_TOKEN}"
 
-# --- Optional OIDC Single Sign-On (Authentik, Pocket ID, Authelia, Keycloak, etc.) ---
+# --- Optional OIDC Single Sign-On (can also be configured in Admin -> Security) ---
 # Callback / Redirect URI: https://alerts.yourdomain.com/api/v1/auth/oidc/callback
 oidc:
   enabled: false
   issuer_url: ""
-  client_id: ""
-  client_secret: ""
+  client_id: "${OIDC_CLIENT_ID}"
+  client_secret: "${OIDC_CLIENT_SECRET}"
   scopes: openid email profile
   display_name: SSO
   # Auto-create member accounts on first SSO login.
@@ -77,5 +76,5 @@ oidc:
 # --- Optional Custom VAPID Keys (Web Push) ---
 # Leave blank/commented to auto-generate and persist in ./data/vapid.json.
 # vapid:
-#   private_key: ""
-#   public_key: ""
+#   private_key: "${VAPID_PRIVATE_KEY}"
+#   public_key: "${VAPID_PUBLIC_KEY}"

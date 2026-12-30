@@ -8,7 +8,7 @@ import { AdminView } from './components/AdminView';
 import { Bell, ChevronDown, ChevronRight, Folder, LogOut, Settings2, Shield } from 'lucide-react';
 
 type View = 'feed' | 'prefs' | 'admin';
-type AdminTab = 'sources' | 'users' | 'signal' | 'branding' | 'about';
+type AdminTab = 'sources' | 'users' | 'signal' | 'branding' | 'security' | 'about';
 
 const DEFAULT_BRAND: BrandConfig = {
   app_name: 'Rookery',
@@ -28,6 +28,7 @@ export default function App() {
     tab: 'sources',
     seq: 0,
   });
+  const [activeAdminTab, setActiveAdminTab] = useState<AdminTab>('sources');
   const [brand, setBrand] = useState<BrandConfig>(DEFAULT_BRAND);
   const [about, setAbout] = useState<AboutInfo | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(() => {
@@ -229,9 +230,10 @@ export default function App() {
   }
 
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
-  const versionLabel = `v${about?.version || '1.1.4'}`;
+  const versionLabel = `v${about?.version || '1.1.5'}`;
   const openAbout = () => {
     if (user.role !== 'admin') return;
+    setActiveAdminTab('about');
     setAdminTabRequest((prev) => ({ tab: 'about', seq: prev.seq + 1 }));
     setView('admin');
   };
@@ -397,7 +399,7 @@ export default function App() {
               type="button"
               onClick={openAbout}
               className={`w-full h-8 flex items-center justify-between px-3 rounded-lg text-xs transition-colors duration-150 cursor-pointer ${
-                view === 'admin' && adminTabRequest.tab === 'about'
+                view === 'admin' && activeAdminTab === 'about'
                   ? 'bg-[#18181C] text-[#EDEDED]'
                   : 'text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.04]'
               }`}
@@ -514,6 +516,7 @@ export default function App() {
           <AdminView
             brand={brand}
             tabRequest={adminTabRequest}
+            onTabChange={setActiveAdminTab}
             onBrandUpdated={loadBrand}
             notify={notify}
           />

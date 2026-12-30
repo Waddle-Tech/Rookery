@@ -3,6 +3,18 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.5] - 2026-12-30
+
+### Added
+- **`${VAR}` / `${VAR:-default}` env interpolation in `config.yaml`:** Keep all secrets strictly inside `.env` (`0600`) and reference them from a secret-free `config.yaml` (loaded via `env_file: - .env`).
+- **Browser-configurable OIDC SSO (`Admin → Security`):** Edit Display name, Issuer URL, Client ID, Scopes, Admin group, and Auto-provision directly in the UI with a live status pill (`Configured & active` / `Incomplete` / `Disabled`), copyable Callback URI, and read-only `OIDC_CLIENT_SECRET configured in .env` badge (secrets are never stored in SQLite).
+
+### Changed
+- Moved **Security** (**OIDC SSO**, **Passkeys**, and **Password**) into **Admin → Security**, trimming **Preferences** to `Notifications | Channels | Ignored`.
+- Fixed the sidebar version badge highlight so switching away from **Admin → About** immediately clears the active state.
+- Updated `config.example.yaml`, `.env.example`, and `docker-compose.yml` to keep secrets exclusively in `.env`.
+- Bumped application version to `1.1.5`.
+
 ## [1.1.4] - 2026-12-30
 
 ### Added

@@ -103,6 +103,15 @@ export interface SystemSettings {
   sms_twilio_sid: string;
   sms_has_twilio_token?: string;
   sms_mode: string;
+  oidc_enabled?: string;
+  oidc_issuer_url?: string;
+  oidc_client_id?: string;
+  oidc_scopes?: string;
+  oidc_display_name?: string;
+  oidc_auto_provision?: string;
+  oidc_admin_group?: string;
+  oidc_has_secret?: string;
+  oidc_redirect_uri?: string;
   message_template: string;
   dedup_window_sec: string;
   retention_days: string;

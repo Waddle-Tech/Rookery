@@ -12,6 +12,13 @@ from config import (
     ADMIN_PASSWORD_ENV,
     ADMIN_USERNAME,
     DB_PATH,
+    OIDC_ADMIN_GROUP,
+    OIDC_AUTO_PROVISION,
+    OIDC_CLIENT_ID,
+    OIDC_DISPLAY_NAME,
+    OIDC_ENABLED,
+    OIDC_ISSUER_URL,
+    OIDC_SCOPES,
     SIGNAL_API_URL_ENV,
     SIGNAL_SENDER_NUMBER_ENV,
     SMS_API_TOKEN,
@@ -53,6 +60,13 @@ DEFAULT_SETTINGS = {
     "sms_payload_template": '{"fromNumber": "{from}", "toNumber": "{to}", "message": "{message}"}',
     "sms_twilio_sid": "",
     "sms_mode": SMS_MODE or "critical_only",  # off | fallback | critical_only | all
+    "oidc_enabled": "true" if OIDC_ENABLED else "false",
+    "oidc_issuer_url": OIDC_ISSUER_URL,
+    "oidc_client_id": OIDC_CLIENT_ID,
+    "oidc_scopes": OIDC_SCOPES or "openid email profile",
+    "oidc_display_name": OIDC_DISPLAY_NAME or "SSO",
+    "oidc_auto_provision": "true" if OIDC_AUTO_PROVISION else "false",
+    "oidc_admin_group": OIDC_ADMIN_GROUP,
     "message_template": "[{severity}] #{channel} — {title}\n{message}",
     "dedup_window_sec": "120",
     "retention_days": "90",
@@ -260,7 +274,7 @@ def init_db() -> str | None:
                 (k, v),
             )
         conn.execute(
-            "DELETE FROM settings WHERE key IN ('sms_client_secret', 'sms_api_token', 'sms_basic_pass', 'sms_twilio_token')"
+            "DELETE FROM settings WHERE key IN ('sms_client_secret', 'sms_api_token', 'sms_basic_pass', 'sms_twilio_token', 'oidc_client_secret')"
         )
 
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]

@@ -16,16 +16,15 @@ services:
       - "traefik.http.routers.rookery.tls=true"
       - "traefik.http.routers.rookery.tls.certresolver=letsencrypt"
       - "traefik.http.services.rookery.loadbalancer.server.port=8000"
+    # .env holds only core vars and secrets imported by ./data/config.yaml via ${VAR}.
+    env_file:
+      - .env
     environment:
       - TZ=${TZ:-UTC}
       - APP_URL=${APP_URL:-http://localhost:8000}
       - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:alerts@example.com}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
-      # Optional Signal, SMS, and OIDC settings live in ./data/config.yaml (see config.example.yaml).
-      # Environment variables always override config.yaml if set (or uncomment env_file below).
-    # env_file:
-    #   - .env
     volumes:
       - ./data:/data
     healthcheck:

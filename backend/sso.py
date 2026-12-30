@@ -30,8 +30,11 @@ from webauthn.helpers.structs import (
 from config import (
     APP_URL,
     JWT_SECRET,
+    OIDC_ADMIN_GROUP,
+    OIDC_AUTO_PROVISION,
     OIDC_CLIENT_ID,
     OIDC_CLIENT_SECRET,
+    OIDC_DISPLAY_NAME,
     OIDC_ENABLED,
     OIDC_ISSUER_URL,
     OIDC_SCOPES,
@@ -165,26 +168,56 @@ def verify_passkey_login(
 
 # --- OIDC Single Sign-On (Authorization Code + PKCE S256) ---
 
-def oidc_is_configured() -> bool:
-    return bool(OIDC_ENABLED and OIDC_ISSUER_URL and OIDC_CLIENT_ID)
+def get_effective_oidc_config(settings: dict[str, str] | None = None) -> dict[str, Any]:
+    s = settings or {}
+    enabled_raw = s.get("oidc_enabled")
+    if enabled_raw is None or enabled_raw == "":
+        enabled = OIDC_ENABLED
+    else:
+        enabled = str(enabled_raw).strip().lower() in ("1", "true", "yes", "on")
+    issuer = (s.get("oidc_issuer_url") or OIDC_ISSUER_URL or "").strip().rstrip("/")
+    client_id = (s.get("oidc_client_id") or OIDC_CLIENT_ID or "").strip()
+    scopes = (s.get("oidc_scopes") or OIDC_SCOPES or "openid email profile").strip()
+    display_name = (s.get("oidc_display_name") or OIDC_DISPLAY_NAME or "SSO").strip() or "SSO"
+    auto_raw = s.get("oidc_auto_provision")
+    if auto_raw is None or auto_raw == "":
+        auto_provision = OIDC_AUTO_PROVISION
+    else:
+        auto_provision = str(auto_raw).strip().lower() in ("1", "true", "yes", "on")
+    admin_group = (s.get("oidc_admin_group") or OIDC_ADMIN_GROUP or "").strip()
+    return {
+        "enabled": enabled,
+        "issuer_url": issuer,
+        "client_id": client_id,
+        "client_secret": OIDC_CLIENT_SECRET,
+        "scopes": scopes,
+        "display_name": display_name,
+        "auto_provision": auto_provision,
+        "admin_group": admin_group,
+    }
+
+
+def oidc_is_configured(settings: dict[str, str] | None = None) -> bool:
+    cfg = get_effective_oidc_config(settings)
+    return bool(cfg["enabled"] and cfg["issuer_url"] and cfg["client_id"])
 
 
 def oidc_redirect_uri() -> str:
     return f"{APP_URL}/api/v1/auth/oidc/callback"
 
 
-async def _get_oidc_discovery() -> dict[str, Any]:
+async def _get_oidc_discovery(issuer_url: str) -> dict[str, Any]:
     global _oidc_discovery_cache, _oidc_discovery_exp, _oidc_discovery_issuer
     now = time.monotonic()
-    if _oidc_discovery_cache and _oidc_discovery_issuer == OIDC_ISSUER_URL and now < _oidc_discovery_exp:
+    if _oidc_discovery_cache and _oidc_discovery_issuer == issuer_url and now < _oidc_discovery_exp:
         return _oidc_discovery_cache
-    url = f"{OIDC_ISSUER_URL.rstrip('/')}/.well-known/openid-configuration"
+    url = f"{issuer_url.rstrip('/')}/.well-known/openid-configuration"
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.get(url)
         resp.raise_for_status()
         doc = resp.json()
     _oidc_discovery_cache = doc
-    _oidc_discovery_issuer = OIDC_ISSUER_URL
+    _oidc_discovery_issuer = issuer_url
     _oidc_discovery_exp = now + 3600.0
     return doc
 
@@ -196,8 +229,9 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-async def build_oidc_authorize_url() -> tuple[str, str]:
-    doc = await _get_oidc_discovery()
+async def build_oidc_authorize_url(settings: dict[str, str] | None = None) -> tuple[str, str]:
+    cfg = get_effective_oidc_config(settings)
+    doc = await _get_oidc_discovery(cfg["issuer_url"])
     auth_endpoint = doc["authorization_endpoint"]
     state = secrets.token_urlsafe(24)
     nonce = secrets.token_urlsafe(24)
@@ -205,9 +239,9 @@ async def build_oidc_authorize_url() -> tuple[str, str]:
 
     params = {
         "response_type": "code",
-        "client_id": OIDC_CLIENT_ID,
+        "client_id": cfg["client_id"],
         "redirect_uri": oidc_redirect_uri(),
-        "scope": OIDC_SCOPES,
+        "scope": cfg["scopes"],
         "state": state,
         "nonce": nonce,
         "code_challenge": challenge,
@@ -227,7 +261,13 @@ async def build_oidc_authorize_url() -> tuple[str, str]:
     return f"{auth_endpoint}?{urlencode(params)}", state_jwt
 
 
-async def exchange_oidc_code(code: str, state: str, state_cookie_jwt: str) -> dict[str, Any]:
+async def exchange_oidc_code(
+    code: str,
+    state: str,
+    state_cookie_jwt: str,
+    settings: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    cfg = get_effective_oidc_config(settings)
     if not state_cookie_jwt:
         raise ValueError("Missing OIDC state cookie")
     try:
@@ -237,17 +277,17 @@ async def exchange_oidc_code(code: str, state: str, state_cookie_jwt: str) -> di
     if not secrets.compare_digest(str(state_data.get("state", "")), state):
         raise ValueError("OIDC state mismatch")
 
-    doc = await _get_oidc_discovery()
+    doc = await _get_oidc_discovery(cfg["issuer_url"])
     token_endpoint = doc["token_endpoint"]
     token_payload = {
         "grant_type": "authorization_code",
         "code": code,
         "redirect_uri": oidc_redirect_uri(),
-        "client_id": OIDC_CLIENT_ID,
+        "client_id": cfg["client_id"],
         "code_verifier": state_data["verifier"],
     }
-    if OIDC_CLIENT_SECRET:
-        token_payload["client_secret"] = OIDC_CLIENT_SECRET
+    if cfg["client_secret"]:
+        token_payload["client_secret"] = cfg["client_secret"]
 
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.post(token_endpoint, data=token_payload)
@@ -269,8 +309,8 @@ async def exchange_oidc_code(code: str, state: str, state_cookie_jwt: str) -> di
             id_token,
             signing_key.key,
             algorithms=["RS256", "RS384", "RS512", "ES256", "ES384", "ES512"],
-            audience=OIDC_CLIENT_ID,
-            issuer=doc.get("issuer") or OIDC_ISSUER_URL,
+            audience=cfg["client_id"],
+            issuer=doc.get("issuer") or cfg["issuer_url"],
         )
 
         if not secrets.compare_digest(str(claims.get("nonce", "")), str(state_data.get("nonce", ""))):

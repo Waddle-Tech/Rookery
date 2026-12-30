@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,24 @@ CONFIG_FILE = Path(os.getenv("CONFIG_FILE", str(DATA_DIR / "config.yaml")))
 DB_PATH = DATA_DIR / "rookery.db"
 JWT_SECRET_FILE = DATA_DIR / "jwt.secret"
 VAPID_FILE = DATA_DIR / "vapid.json"
+
+_ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
+
+
+def _expand_env(obj: Any) -> Any:
+    if isinstance(obj, str):
+        def _repl(match: re.Match[str]) -> str:
+            var, default = match.group(1), match.group(2)
+            val = os.getenv(var)
+            if val is not None and val != "":
+                return val
+            return default or ""
+        return _ENV_RE.sub(_repl, obj)
+    if isinstance(obj, dict):
+        return {k: _expand_env(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_expand_env(v) for v in obj]
+    return obj
 
 
 def _load_yaml_config(path: Path) -> dict[str, Any]:
@@ -25,7 +44,7 @@ def _load_yaml_config(path: Path) -> dict[str, Any]:
         return {}
     if not isinstance(data, dict):
         raise RuntimeError(f"Invalid config file {path}: top-level YAML must be a mapping")
-    return data
+    return _expand_env(data)
 
 
 _YAML_CFG: dict[str, Any] = _load_yaml_config(CONFIG_FILE)

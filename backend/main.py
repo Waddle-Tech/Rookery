@@ -40,6 +40,7 @@ from config import (
     DB_PATH,
     OIDC_ADMIN_GROUP,
     OIDC_AUTO_PROVISION,
+    OIDC_CLIENT_SECRET,
     OIDC_DISPLAY_NAME,
     OIDC_STATE_COOKIE,
     SMS_API_TOKEN,
@@ -82,7 +83,9 @@ from sso import (
     create_passkey_login_options,
     create_passkey_registration_options,
     exchange_oidc_code,
+    get_effective_oidc_config,
     oidc_is_configured,
+    oidc_redirect_uri,
     verify_passkey_login,
     verify_passkey_registration,
 )
@@ -133,7 +136,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 REPO_URL = "https://github.com/Waddle-Tech/Rookery"
 CHANGELOG_URL = "https://github.com/Waddle-Tech/Rookery/blob/main/CHANGELOG.md"
 _UPDATE_CACHE_TTL_SEC = 6 * 3600
@@ -286,6 +289,13 @@ class SettingsUpdateBody(BaseModel):
     sms_payload_template: str | None = None
     sms_twilio_sid: str | None = None
     sms_mode: str | None = None
+    oidc_enabled: str | None = None
+    oidc_issuer_url: str | None = None
+    oidc_client_id: str | None = None
+    oidc_scopes: str | None = None
+    oidc_display_name: str | None = None
+    oidc_auto_provision: str | None = None
+    oidc_admin_group: str | None = None
     message_template: str | None = None
     dedup_window_sec: str | None = None
     retention_days: str | None = None
@@ -377,7 +387,7 @@ def _build_about_payload(refresh: bool = False) -> dict[str, Any]:
         },
         "auth": {
             "passkeys": True,
-            "oidc": oidc_is_configured(),
+            "oidc": oidc_is_configured(settings),
         },
     }
 
@@ -473,10 +483,13 @@ def _set_session_cookie(response: Response, user_row: Any) -> None:
 
 @app.get("/api/v1/auth/providers")
 def auth_providers() -> dict[str, Any]:
+    with db_conn() as conn:
+        settings = get_settings(conn)
+    cfg = get_effective_oidc_config(settings)
     return {
         "passkey_enabled": True,
-        "oidc_enabled": oidc_is_configured(),
-        "oidc_display_name": OIDC_DISPLAY_NAME,
+        "oidc_enabled": bool(cfg["enabled"] and cfg["issuer_url"] and cfg["client_id"]),
+        "oidc_display_name": cfg["display_name"],
     }
 
 
@@ -614,10 +627,12 @@ def passkey_login_verify(
 
 @app.get("/api/v1/auth/oidc/login")
 async def oidc_login():
-    if not oidc_is_configured():
+    with db_conn() as conn:
+        settings = get_settings(conn)
+    if not oidc_is_configured(settings):
         raise HTTPException(status_code=404, detail="OIDC SSO is not enabled")
     try:
-        auth_url, state_jwt = await build_oidc_authorize_url()
+        auth_url, state_jwt = await build_oidc_authorize_url(settings)
     except Exception as exc:
         logger.warning("OIDC login redirect failed: %s", exc)
         return RedirectResponse(url=f"/?{urlencode({'auth_error': 'Could not reach SSO provider'})}", status_code=302)
@@ -641,7 +656,10 @@ async def oidc_callback(
     state: str | None = None,
     error: str | None = None,
 ):
-    if not oidc_is_configured():
+    with db_conn() as conn:
+        settings = get_settings(conn)
+    cfg = get_effective_oidc_config(settings)
+    if not (cfg["enabled"] and cfg["issuer_url"] and cfg["client_id"]):
         return RedirectResponse(url="/?auth_error=OIDC+is+not+enabled", status_code=302)
     if error:
         return RedirectResponse(url=f"/?{urlencode({'auth_error': error[:120]})}", status_code=302)
@@ -650,12 +668,12 @@ async def oidc_callback(
 
     state_cookie = request.cookies.get(OIDC_STATE_COOKIE, "")
     try:
-        info = await exchange_oidc_code(code, state, state_cookie)
+        info = await exchange_oidc_code(code, state, state_cookie, settings)
     except Exception as exc:
         logger.warning("OIDC callback failed: %s", exc)
         return RedirectResponse(url=f"/?{urlencode({'auth_error': str(exc)[:120]})}", status_code=302)
 
-    is_admin_group = bool(OIDC_ADMIN_GROUP and OIDC_ADMIN_GROUP in info["groups"])
+    is_admin_group = bool(cfg["admin_group"] and cfg["admin_group"] in info["groups"])
     with db_conn() as conn:
         user_row = conn.execute("SELECT * FROM users WHERE oidc_sub = ?", (info["sub"],)).fetchone()
         if not user_row:
@@ -669,7 +687,7 @@ async def oidc_callback(
                 conn.commit()
                 user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_row["id"],)).fetchone()
         if not user_row:
-            if not OIDC_AUTO_PROVISION:
+            if not cfg["auto_provision"]:
                 return RedirectResponse(
                     url=f"/?{urlencode({'auth_error': 'No matching account. Ask an admin to create your user.'})}",
                     status_code=302,
@@ -1522,7 +1540,7 @@ def admin_delete_source(source_id: int, admin: dict[str, Any] = Depends(require_
 
 # --- Admin: Settings & Signal Backup ---
 
-SMS_SECRET_KEYS = ("sms_client_secret", "sms_api_token", "sms_basic_pass", "sms_twilio_token")
+SMS_SECRET_KEYS = ("sms_client_secret", "sms_api_token", "sms_basic_pass", "sms_twilio_token", "oidc_client_secret")
 
 
 def _sanitize_settings_for_ui(settings: dict[str, str]) -> dict[str, str]:
@@ -1542,6 +1560,8 @@ def _sanitize_settings_for_ui(settings: dict[str, str]) -> dict[str, str]:
     out["sms_has_api_token"] = "true" if SMS_API_TOKEN else "false"
     out["sms_has_basic_pass"] = "true" if SMS_BASIC_PASS else "false"
     out["sms_has_twilio_token"] = "true" if SMS_TWILIO_TOKEN else "false"
+    out["oidc_has_secret"] = "true" if OIDC_CLIENT_SECRET else "false"
+    out["oidc_redirect_uri"] = oidc_redirect_uri()
     for sk in SMS_SECRET_KEYS:
         out.pop(sk, None)
     return out
@@ -1564,7 +1584,7 @@ def admin_update_settings(body: SettingsUpdateBody, admin: dict[str, Any] = Depe
         raise HTTPException(status_code=400, detail="sms_provider must be generic or twilio")
     if "sms_auth_type" in data and data["sms_auth_type"] not in {"oauth2", "bearer", "basic", "none"}:
         raise HTTPException(status_code=400, detail="sms_auth_type must be oauth2, bearer, basic, or none")
-    for uk in ("sms_api_url", "sms_token_url"):
+    for uk in ("sms_api_url", "sms_token_url", "oidc_issuer_url"):
         if uk in data and data[uk].strip():
             u = data[uk].strip()
             p = urlparse(u)

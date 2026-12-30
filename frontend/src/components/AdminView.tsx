@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { AdminAboutInfo, BrandConfig, Channel, SourceItem, SystemSettings, User } from '../types';
-import { Copy, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { prepareCreationOptions, serializeCreationCredential } from '../webauthn';
+import type { AdminAboutInfo, BrandConfig, Channel, PasskeyItem, SourceItem, SystemSettings, User } from '../types';
+import { Copy, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 
-type AdminTab = 'sources' | 'users' | 'signal' | 'branding' | 'about';
+type AdminTab = 'sources' | 'users' | 'signal' | 'branding' | 'security' | 'about';
 
 interface Props {
   brand: BrandConfig;
   tabRequest?: { tab: AdminTab; seq: number };
+  onTabChange?: (tab: AdminTab) => void;
   onBrandUpdated: () => void;
   notify: (msg: string, isError?: boolean) => void;
 }
@@ -21,16 +23,36 @@ const ADAPTER_OPTIONS = [
   { value: 'generic', label: 'Generic / ntfy-style' },
 ];
 
-export const AdminView: React.FC<Props> = ({ brand, tabRequest, onBrandUpdated, notify }) => {
+export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onBrandUpdated, notify }) => {
   const [tab, setTab] = useState<AdminTab>(tabRequest?.tab || 'sources');
   const [about, setAbout] = useState<AdminAboutInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
+  const selectTab = (next: AdminTab) => {
+    setTab(next);
+    onTabChange?.(next);
+  };
+
   useEffect(() => {
     if (tabRequest && tabRequest.seq > 0) {
       setTab(tabRequest.tab);
+      onTabChange?.(tabRequest.tab);
     }
-  }, [tabRequest]);
+  }, [tabRequest, onTabChange]);
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const defaultDeviceLabel = /iPad/.test(ua)
+    ? 'iPad'
+    : /iPhone|iPod/.test(ua)
+      ? 'iPhone'
+      : /Android/.test(ua)
+        ? 'Android phone'
+        : 'Desktop';
+  const [passkeys, setPasskeys] = useState<PasskeyItem[]>([]);
+  const [pkLabel, setPkLabel] = useState(defaultDeviceLabel);
+  const [pkBusy, setPkBusy] = useState(false);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -66,12 +88,82 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onBrandUpdated, 
     }
   };
 
+  const loadPasskeys = async () => {
+    try {
+      const res = await api<{ passkeys: PasskeyItem[] }>('/api/v1/auth/passkeys');
+      setPasskeys(res.passkeys);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     loadAll().catch(() => undefined);
+    loadPasskeys();
     api<AdminAboutInfo>('/api/v1/admin/about')
       .then(setAbout)
       .catch(() => undefined);
   }, []);
+
+  const registerPasskey = async () => {
+    if (!window.PublicKeyCredential) {
+      notify('Passkeys are not supported in this browser', true);
+      return;
+    }
+    setPkBusy(true);
+    try {
+      const { challenge_id, options } = await api<{ challenge_id: string; options: Record<string, any> }>(
+        '/api/v1/auth/passkeys/register/options',
+        { method: 'POST' }
+      );
+      const cred = (await navigator.credentials.create({
+        publicKey: prepareCreationOptions(options),
+      })) as PublicKeyCredential | null;
+      if (!cred) {
+        notify('Passkey setup cancelled', true);
+        return;
+      }
+      await api('/api/v1/auth/passkeys/register/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          challenge_id,
+          label: pkLabel.trim() || defaultDeviceLabel,
+          credential: serializeCreationCredential(cred),
+        }),
+      });
+      await loadPasskeys();
+      notify('Passkey added');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to add passkey', true);
+    } finally {
+      setPkBusy(false);
+    }
+  };
+
+  const removePasskey = async (id: number) => {
+    try {
+      await api(`/api/v1/auth/passkeys/${id}`, { method: 'DELETE' });
+      await loadPasskeys();
+      notify('Passkey removed');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to remove passkey', true);
+    }
+  };
+
+  const changePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api('/api/v1/auth/password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password: curPw, new_password: newPw }),
+      });
+      setCurPw('');
+      setNewPw('');
+      notify('Password updated');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Password change failed', true);
+    }
+  };
 
   const refreshAbout = async (force = true) => {
     setCheckingUpdate(true);
@@ -289,7 +381,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onBrandUpdated, 
       <div>
         <h1 className="text-xl font-medium tracking-tight text-[#EDEDED]">Admin</h1>
         <p className="text-[13px] text-[#71717A] mt-0.5">
-          Webhook sources, users, delivery, branding, and system info
+          Webhook sources, users, delivery, branding, security, and system info
         </p>
       </div>
 
@@ -299,13 +391,14 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onBrandUpdated, 
           { id: 'users', label: 'Users' },
           { id: 'signal', label: 'Delivery' },
           { id: 'branding', label: 'Branding' },
+          { id: 'security', label: 'Security' },
           { id: 'about', label: 'About' },
         ].map((t) => {
           const active = tab === t.id;
           return (
             <button
               key={t.id}
-              onClick={() => setTab(t.id as typeof tab)}
+              onClick={() => selectTab(t.id as AdminTab)}
               className={`shrink-0 text-[13px] font-medium px-3 py-2 border-b-2 transition-colors duration-150 cursor-pointer ${
                 active
                   ? 'border-[#FF6B00] text-[#EDEDED]'
@@ -932,6 +1025,240 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onBrandUpdated, 
         </div>
       )}
 
+      {/* SECURITY */}
+      {tab === 'security' && (
+        <div className="space-y-5 max-w-3xl text-[13px]">
+          {settings && (() => {
+            const oidcOn = settings.oidc_enabled === 'true';
+            const oidcReady = oidcOn && Boolean((settings.oidc_issuer_url || '').trim()) && Boolean((settings.oidc_client_id || '').trim());
+            const callbackUri = settings.oidc_redirect_uri || `${origin}/api/v1/auth/oidc/callback`;
+            return (
+              <section className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-medium text-[#EDEDED]">OIDC Single Sign-On</h2>
+                    <p className="text-[13px] text-[#71717A] mt-0.5">
+                      Connect Authentik, Pocket ID, Authelia, Keycloak, or any OpenID Connect provider
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-xs px-2 py-0.5 rounded-md font-medium ${
+                      oidcReady
+                        ? 'bg-[#30A46C]/15 text-[#30A46C]'
+                        : oidcOn
+                          ? 'bg-[#FF6B00]/15 text-[#FF6B00]'
+                          : 'bg-white/[0.06] text-[#71717A]'
+                    }`}
+                  >
+                    {oidcReady ? 'Configured & active' : oidcOn ? 'Incomplete' : 'Disabled'}
+                  </span>
+                </div>
+
+                <label className="flex items-center gap-2.5 text-[13px] text-[#A1A1A6] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={oidcOn}
+                    onChange={(e) => setSettings({ ...settings, oidc_enabled: e.target.checked ? 'true' : 'false' })}
+                    className="accent-[#FF6B00]"
+                  />
+                  Enable OIDC Single Sign-On
+                </label>
+
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-[#71717A] mb-1">Button label</label>
+                    <input
+                      type="text"
+                      value={settings.oidc_display_name || ''}
+                      onChange={(e) => setSettings({ ...settings, oidc_display_name: e.target.value })}
+                      placeholder="SSO"
+                      className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#71717A] mb-1">Client ID</label>
+                    <input
+                      type="text"
+                      value={settings.oidc_client_id || ''}
+                      onChange={(e) => setSettings({ ...settings, oidc_client_id: e.target.value })}
+                      placeholder="your-client-id"
+                      className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-[#71717A] mb-1">Issuer URL</label>
+                  <input
+                    type="url"
+                    value={settings.oidc_issuer_url || ''}
+                    onChange={(e) => setSettings({ ...settings, oidc_issuer_url: e.target.value })}
+                    placeholder="https://auth.yourdomain.com/application/o/rookery/"
+                    className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-[#71717A] mb-1">Scopes</label>
+                    <input
+                      type="text"
+                      value={settings.oidc_scopes || 'openid email profile'}
+                      onChange={(e) => setSettings({ ...settings, oidc_scopes: e.target.value })}
+                      className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-[#71717A] mb-1">Admin group (optional)</label>
+                    <input
+                      type="text"
+                      value={settings.oidc_admin_group || ''}
+                      onChange={(e) => setSettings({ ...settings, oidc_admin_group: e.target.value })}
+                      placeholder="rookery-admins"
+                      className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2.5 text-[13px] text-[#A1A1A6] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.oidc_auto_provision === 'true'}
+                    onChange={(e) =>
+                      setSettings({ ...settings, oidc_auto_provision: e.target.checked ? 'true' : 'false' })
+                    }
+                    className="accent-[#FF6B00]"
+                  />
+                  Auto-provision new member accounts on first SSO login
+                </label>
+
+                <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
+                  <div className="text-xs text-[#71717A]">Callback / Redirect URI</div>
+                  <div className="flex items-center gap-2 bg-black border border-white/[0.08] rounded-lg px-3 py-2 font-mono text-xs break-all">
+                    <span className="flex-1 text-[#D4D4D8]">{callbackUri}</span>
+                    <button
+                      type="button"
+                      onClick={() => copy(callbackUri)}
+                      className="text-[#71717A] hover:text-[#EDEDED] cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-4 h-4" strokeWidth={1.5} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <span
+                    className={`text-xs font-mono ${
+                      settings.oidc_has_secret === 'true' ? 'text-[#30A46C]' : 'text-[#F59E0B]'
+                    }`}
+                  >
+                    {settings.oidc_has_secret === 'true'
+                      ? 'OIDC_CLIENT_SECRET configured in .env'
+                      : 'Set OIDC_CLIENT_SECRET in .env (never stored in SQLite)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={saveSettings}
+                    className="h-9 bg-[#FF6B00] hover:bg-[#e55f00] text-black font-medium text-[13px] px-4 rounded-lg cursor-pointer"
+                  >
+                    Save OIDC settings
+                  </button>
+                </div>
+              </section>
+            );
+          })()}
+
+          {/* Passkeys */}
+          <section className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-4">
+            <div>
+              <h2 className="text-sm font-medium text-[#EDEDED]">Passkeys</h2>
+              <p className="text-[13px] text-[#71717A] mt-0.5">
+                Sign in with Face ID, Touch ID, Android biometrics, or a security key
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={pkLabel}
+                onChange={(e) => setPkLabel(e.target.value)}
+                placeholder="Passkey label"
+                maxLength={80}
+                className="flex-1 min-w-[180px] h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+              />
+              <button
+                type="button"
+                onClick={registerPasskey}
+                disabled={pkBusy}
+                className="h-9 inline-flex items-center gap-1.5 bg-[#18181C] hover:bg-white/[0.08] disabled:opacity-60 border border-white/[0.08] text-[#EDEDED] text-[13px] font-medium px-4 rounded-lg transition-colors duration-150 cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4 text-[#A1A1A6]" strokeWidth={1.5} />
+                {pkBusy ? 'Waiting' : 'Add passkey'}
+              </button>
+            </div>
+            {passkeys.length > 0 && (
+              <div className="divide-y divide-white/[0.06]">
+                {passkeys.map((pk) => (
+                  <div key={pk.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <KeyRound className="w-4 h-4 text-[#71717A] shrink-0" strokeWidth={1.5} />
+                      <div className="min-w-0">
+                        <div className="text-[13px] text-[#EDEDED] truncate">{pk.label}</div>
+                        <div className="font-mono text-xs text-[#71717A]">
+                          {pk.last_used_at
+                            ? `Last used ${new Date(pk.last_used_at).toLocaleDateString()}`
+                            : `Added ${new Date(pk.created_at).toLocaleDateString()}`}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removePasskey(pk.id)}
+                      aria-label="Remove passkey"
+                      className="text-[#71717A] hover:text-[#E5484D] p-1 transition-colors duration-150 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Change Password */}
+          <form
+            onSubmit={changePassword}
+            className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3"
+          >
+            <h2 className="text-sm font-medium text-[#EDEDED]">Password</h2>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <input
+                type="password"
+                required
+                placeholder="Current password"
+                value={curPw}
+                onChange={(e) => setCurPw(e.target.value)}
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                placeholder="New password (8+ characters)"
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+              />
+            </div>
+            <button
+              type="submit"
+              className="h-9 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#EDEDED] text-[13px] font-medium px-4 rounded-lg transition-colors duration-150 cursor-pointer"
+            >
+              Update password
+            </button>
+          </form>
+        </div>
+      )}
+
       {/* ABOUT */}
       {tab === 'about' && (
         <div className="space-y-4 text-[13px]">
@@ -946,7 +1273,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onBrandUpdated, 
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-[#EDEDED]">Rookery</span>
                   <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8]">
-                    v{about?.version || '1.1.4'}
+                    v{about?.version || '1.1.5'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1 text-xs">
@@ -970,7 +1297,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onBrandUpdated, 
                     </span>
                   ) : (
                     <span className="text-[#A1A1A6]">
-                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.4'}`}
+                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.5'}`}
                     </span>
                   )}
                 </div>
