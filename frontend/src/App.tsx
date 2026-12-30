@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import type { AlertItem, BrandConfig, Channel, User } from './types';
+import type { AboutInfo, AlertItem, BrandConfig, Channel, User } from './types';
 import { LoginView } from './components/LoginView';
 import { FeedView } from './components/FeedView';
 import { PreferencesView } from './components/PreferencesView';
 import { AdminView } from './components/AdminView';
-import { Bell, LogOut, Settings2, Shield } from 'lucide-react';
+import { AboutModal } from './components/AboutModal';
+import { Bell, ChevronDown, ChevronRight, Folder, LogOut, Settings2, Shield } from 'lucide-react';
 
 type View = 'feed' | 'prefs' | 'admin';
 
@@ -23,7 +24,18 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [view, setView] = useState<View>('feed');
+  const [adminInitialTab, setAdminInitialTab] = useState<'sources' | 'channels' | 'users' | 'signal' | 'branding' | 'about'>('sources');
   const [brand, setBrand] = useState<BrandConfig>(DEFAULT_BRAND);
+  const [about, setAbout] = useState<AboutInfo | null>(null);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem('rookery_collapsed_folders');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const [channels, setChannels] = useState<Channel[]>([]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
@@ -63,7 +75,13 @@ export default function App() {
 
   const loadAlerts = useCallback(async () => {
     const params = new URLSearchParams();
-    if (selectedChannel && selectedChannel !== 'all') params.set('channel', selectedChannel);
+    if (selectedChannel && selectedChannel !== 'all') {
+      if (selectedChannel.startsWith('folder:')) {
+        params.set('folder', selectedChannel.slice('folder:'.length));
+      } else {
+        params.set('channel', selectedChannel);
+      }
+    }
     if (severityFilter) params.set('severity', severityFilter);
     if (statusFilter) params.set('status', statusFilter);
     if (search.trim()) params.set('q', search.trim());
@@ -117,6 +135,25 @@ export default function App() {
   }, [user, loadChannels, loadAlerts]);
 
   useEffect(() => {
+    if (!user) return;
+    api<AboutInfo>('/api/v1/about')
+      .then(setAbout)
+      .catch(() => undefined);
+  }, [user?.id]);
+
+  const toggleFolder = (folderName: string) => {
+    setCollapsedFolders((prev) => {
+      const next = { ...prev, [folderName]: !prev[folderName] };
+      try {
+        window.localStorage.setItem('rookery_collapsed_folders', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
     if (!user?.id) return;
     const es = new EventSource('/api/v1/stream', { withCredentials: true });
     es.onopen = () => setLiveConnected(true);
@@ -159,7 +196,7 @@ export default function App() {
       await api('/api/v1/alerts/test', {
         method: 'POST',
         body: JSON.stringify({
-          channel_slug: selectedChannel !== 'all' ? selectedChannel : 'general',
+          channel_slug: selectedChannel !== 'all' && !selectedChannel.startsWith('folder:') ? selectedChannel : 'general',
           severity: 'warn',
           title: 'Rookery test notification',
           message: 'Live feed, SSE stream, and Web Push routing check',
@@ -190,6 +227,43 @@ export default function App() {
   }
 
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
+  const versionLabel = `v${about?.version || '1.2.0'}`;
+  const ungroupedChannels = channels.filter((c) => !(c.folder || '').trim());
+  const folderMap = new Map<string, Channel[]>();
+  for (const ch of channels) {
+    const f = (ch.folder || '').trim();
+    if (!f) continue;
+    const list = folderMap.get(f) || [];
+    list.push(ch);
+    folderMap.set(f, list);
+  }
+  const folderEntries = Array.from(folderMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+
+  const renderChannelRow = (ch: Channel, indented = false) => {
+    const active = view === 'feed' && selectedChannel === ch.slug;
+    return (
+      <button
+        key={ch.id}
+        onClick={() => {
+          setSelectedChannel(ch.slug);
+          setView('feed');
+        }}
+        className={`w-full h-8 flex items-center justify-between ${indented ? 'pl-7 pr-3' : 'px-3'} rounded-lg text-[13px] transition-colors duration-150 cursor-pointer border-l-2 ${
+          active
+            ? 'border-[#FF6B00] bg-white/[0.04] text-[#EDEDED] font-medium'
+            : 'border-transparent text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.03]'
+        }`}
+      >
+        <span className="flex items-center gap-2 truncate">
+          <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: ch.color }} />
+          <span className="truncate">{ch.name}</span>
+        </span>
+        {(ch.firing_count || 0) > 0 && (
+          <span className="font-mono text-xs text-[#E5484D] tabular-nums">{ch.firing_count}</span>
+        )}
+      </button>
+    );
+  };
 
   const navItems: { id: View; label: string; icon: React.ComponentType<{ className?: string; strokeWidth?: string | number }> }[] = [
     { id: 'feed', label: 'Alerts', icon: Bell },
@@ -199,9 +273,9 @@ export default function App() {
 
   return (
     <div className="min-h-dvh text-[#EDEDED] flex flex-col md:flex-row" style={{ backgroundColor: 'var(--wt-bg)' }}>
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:flex-col w-64 shrink-0 border-r border-white/[0.08] bg-[#0A0A0C] p-4">
-        <div className="flex items-center gap-3 mb-6 px-1">
+      {/* Desktop Sidebar — sticky viewport height so Version & Sign out stay always visible */}
+      <aside className="hidden md:flex md:flex-col md:sticky md:top-0 md:h-dvh w-64 shrink-0 border-r border-white/[0.08] bg-[#0A0A0C] p-4">
+        <div className="shrink-0 flex items-center gap-3 mb-6 px-1">
           <img
             src={brand.logo_url || '/icons/icon-96x96.png'}
             alt={brand.app_name}
@@ -215,7 +289,7 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="space-y-1">
+        <nav className="shrink-0 space-y-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = view === item.id;
@@ -236,8 +310,8 @@ export default function App() {
           })}
         </nav>
 
-        {/* Channels list in sidebar */}
-        <div className="mt-6 flex-1 min-h-0 overflow-y-auto">
+        {/* Independently scrollable Channels & Folders list */}
+        <div className="mt-5 flex-1 min-h-0 overflow-y-auto pr-1">
           <div className="px-3 mb-2 text-xs font-medium text-[#71717A]">Channels</div>
           <div className="space-y-0.5">
             <button
@@ -256,41 +330,82 @@ export default function App() {
                 <span className="font-mono text-xs text-[#FF6B00] tabular-nums">{totalFiring}</span>
               )}
             </button>
-            {channels.map((ch) => {
-              const active = view === 'feed' && selectedChannel === ch.slug;
+
+            {folderEntries.map(([folderName, list]) => {
+              const collapsed = !!collapsedFolders[folderName];
+              const folderKey = `folder:${folderName}`;
+              const folderActive = view === 'feed' && selectedChannel === folderKey;
+              const folderFiring = list.reduce((sum, c) => sum + (c.firing_count || 0), 0);
               return (
-                <button
-                  key={ch.id}
-                  onClick={() => {
-                    setSelectedChannel(ch.slug);
-                    setView('feed');
-                  }}
-                  className={`w-full h-8 flex items-center justify-between px-3 rounded-lg text-[13px] transition-colors duration-150 cursor-pointer border-l-2 ${
-                    active
-                      ? 'border-[#FF6B00] bg-white/[0.04] text-[#EDEDED] font-medium'
-                      : 'border-transparent text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.03]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2 truncate">
-                    <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: ch.color }} />
-                    <span className="truncate">{ch.name}</span>
-                  </span>
-                  {(ch.firing_count || 0) > 0 && (
-                    <span className="font-mono text-xs text-[#E5484D] tabular-nums">{ch.firing_count}</span>
-                  )}
-                </button>
+                <div key={folderName} className="pt-1">
+                  <div
+                    className={`w-full h-8 flex items-center rounded-lg border-l-2 transition-colors duration-150 ${
+                      folderActive
+                        ? 'border-[#FF6B00] bg-white/[0.04] text-[#EDEDED] font-medium'
+                        : 'border-transparent text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleFolder(folderName)}
+                      aria-label={collapsed ? `Expand ${folderName}` : `Collapse ${folderName}`}
+                      className="pl-2 pr-1 h-full flex items-center text-[#71717A] hover:text-[#EDEDED] cursor-pointer"
+                    >
+                      {collapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedChannel(folderKey);
+                        setView('feed');
+                      }}
+                      className="flex-1 min-w-0 h-full pr-3 flex items-center justify-between gap-2 text-[13px] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Folder className="w-3.5 h-3.5 shrink-0 text-[#71717A]" strokeWidth={1.5} />
+                        <span className="truncate">{folderName}</span>
+                      </span>
+                      {folderFiring > 0 && (
+                        <span className="font-mono text-xs text-[#E5484D] tabular-nums">{folderFiring}</span>
+                      )}
+                    </button>
+                  </div>
+                  {!collapsed && <div className="space-y-0.5 mt-0.5">{list.map((ch) => renderChannelRow(ch, true))}</div>}
+                </div>
               );
             })}
+
+            {ungroupedChannels.map((ch) => renderChannelRow(ch, false))}
           </div>
         </div>
 
-        <button
-          onClick={handleLogout}
-          className="mt-4 h-9 flex items-center gap-2.5 px-3 rounded-lg text-[13px] text-[#71717A] hover:text-[#E5484D] hover:bg-[#E5484D]/10 transition-colors duration-150 cursor-pointer"
-        >
-          <LogOut className="w-4 h-4" strokeWidth={1.5} />
-          Sign out
-        </button>
+        {/* Always-visible Version & Sign out footer */}
+        <div className="shrink-0 pt-3 mt-3 border-t border-white/[0.08] space-y-1">
+          <button
+            type="button"
+            onClick={() => setAboutOpen(true)}
+            className="w-full h-8 flex items-center justify-between px-3 rounded-lg text-xs text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.04] transition-colors duration-150 cursor-pointer"
+            title="About & version"
+          >
+            <span className="font-mono tabular-nums">{versionLabel}</span>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
+              }`}
+            />
+          </button>
+          <button
+            onClick={handleLogout}
+            className="w-full h-9 flex items-center gap-2.5 px-3 rounded-lg text-[13px] text-[#71717A] hover:text-[#E5484D] hover:bg-[#E5484D]/10 transition-colors duration-150 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" strokeWidth={1.5} />
+            Sign out
+          </button>
+        </div>
       </aside>
 
       {/* Mobile Header */}
@@ -305,14 +420,29 @@ export default function App() {
             {brand.app_name}
           </span>
         </div>
-        <button
-          onClick={handleLogout}
-          title="Sign out"
-          aria-label="Sign out"
-          className="text-[#71717A] hover:text-[#E5484D] p-2 cursor-pointer"
-        >
-          <LogOut className="w-4 h-4" strokeWidth={1.5} />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAboutOpen(true)}
+            className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums px-2 py-1 rounded-md border border-white/[0.1] bg-[#111114] text-[#D4D4D8] cursor-pointer"
+            title="About & version"
+          >
+            {versionLabel}
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
+              }`}
+            />
+          </button>
+          <button
+            onClick={handleLogout}
+            title="Sign out"
+            aria-label="Sign out"
+            className="text-[#71717A] hover:text-[#E5484D] p-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" strokeWidth={1.5} />
+          </button>
+        </div>
       </header>
 
       {/* Main Content */}
@@ -348,9 +478,28 @@ export default function App() {
           />
         )}
         {view === 'admin' && user.role === 'admin' && (
-          <AdminView brand={brand} onBrandUpdated={loadBrand} onRefreshChannels={loadChannels} notify={notify} />
+          <AdminView
+            brand={brand}
+            initialTab={adminInitialTab}
+            onBrandUpdated={loadBrand}
+            onRefreshChannels={loadChannels}
+            notify={notify}
+          />
         )}
       </main>
+
+      <AboutModal
+        open={aboutOpen}
+        onClose={() => setAboutOpen(false)}
+        brand={brand}
+        about={about}
+        isAdmin={user.role === 'admin'}
+        onOpenAdminAbout={() => {
+          setAboutOpen(false);
+          setAdminInitialTab('about');
+          setView('admin');
+        }}
+      />
 
       {/* Mobile Bottom Nav */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-20 bg-[#0A0A0C]/95 border-t border-white/[0.08] flex justify-around py-2 px-4">

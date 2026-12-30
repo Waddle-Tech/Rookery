@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { BrandConfig, Channel, SourceItem, SystemSettings, User } from '../types';
-import { Copy, Pencil, Plus, Trash2, Upload } from 'lucide-react';
+import type { AdminAboutInfo, BrandConfig, Channel, SourceItem, SystemSettings, User } from '../types';
+import { Copy, Folder, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+
+type AdminTab = 'sources' | 'channels' | 'users' | 'signal' | 'branding' | 'about';
 
 interface Props {
   brand: BrandConfig;
+  initialTab?: AdminTab;
   onBrandUpdated: () => void;
   onRefreshChannels: () => void;
   notify: (msg: string, isError?: boolean) => void;
@@ -19,8 +22,14 @@ const ADAPTER_OPTIONS = [
   { value: 'generic', label: 'Generic / ntfy-style' },
 ];
 
-export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshChannels, notify }) => {
-  const [tab, setTab] = useState<'sources' | 'channels' | 'users' | 'signal' | 'branding'>('sources');
+export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, onRefreshChannels, notify }) => {
+  const [tab, setTab] = useState<AdminTab>(initialTab || 'sources');
+  const [about, setAbout] = useState<AdminAboutInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -35,12 +44,14 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
   const [chSlug, setChSlug] = useState('');
   const [chColor, setChColor] = useState('#FF6B00');
   const [chDesc, setChDesc] = useState('');
+  const [chFolder, setChFolder] = useState('');
   const [chSig, setChSig] = useState(false);
 
   const [editChId, setEditChId] = useState<number | null>(null);
   const [editChName, setEditChName] = useState('');
   const [editChColor, setEditChColor] = useState('#FF6B00');
   const [editChDesc, setEditChDesc] = useState('');
+  const [editChFolder, setEditChFolder] = useState('');
   const [editChSig, setEditChSig] = useState(false);
 
   const [uName, setUName] = useState('');
@@ -70,7 +81,48 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
 
   useEffect(() => {
     loadAll().catch(() => undefined);
+    api<AdminAboutInfo>('/api/v1/admin/about')
+      .then(setAbout)
+      .catch(() => undefined);
   }, []);
+
+  const refreshAbout = async (force = true) => {
+    setCheckingUpdate(true);
+    try {
+      const res = await api<AdminAboutInfo>(`/api/v1/admin/about${force ? '?refresh=true' : ''}`);
+      setAbout(res);
+      notify(
+        res.update_available && res.latest_version
+          ? `Update available: v${res.latest_version}`
+          : res.latest_version
+            ? 'You are on the latest release'
+            : 'Checked (GitHub releases unreachable)'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Update check failed', true);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const copyDiagnostics = () => {
+    if (!about) return;
+    const kb = Math.round((about.db_size_bytes || 0) / 1024);
+    const diag = [
+      `Rookery v${about.version} (latest: ${about.latest_version ? `v${about.latest_version}` : 'unknown'})`,
+      `Config: ${about.config_source} (${about.config_file})`,
+      `Branding: ${about.has_custom_logo ? 'custom persistent logo' : 'default'}`,
+      `Database: SQLite (${kb} KB) · ${about.counts.alerts} alerts · ${about.counts.channels} channels · ${about.counts.folders} folders · ${about.counts.sources} sources · ${about.counts.users} users`,
+      `Delivery: push=on sms=${about.delivery.sms ? 'on' : 'off'} signal=${about.delivery.signal ? 'on' : 'off'} devices=${about.counts.push_subscriptions}`,
+      `Auth: passkeys=${about.counts.passkeys} oidc=${about.auth.oidc ? 'on' : 'off'}`,
+      `Runtime: Python ${about.python_version} · TZ=${about.tz}`,
+    ].join('\n');
+    navigator.clipboard.writeText(diag).then(() => notify('Diagnostics copied (no secrets included)'));
+  };
+
+  const existingFolders = Array.from(
+    new Set(channels.map((c) => (c.folder || '').trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
 
   const copy = (text: string) => {
     navigator.clipboard.writeText(text).then(() => notify('Copied to clipboard'));
@@ -117,12 +169,14 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
           slug: chSlug,
           color: chColor,
           description: chDesc,
+          folder: chFolder.trim(),
           signal_fallback: chSig,
         }),
       });
       setChName('');
       setChSlug('');
       setChDesc('');
+      setChFolder('');
       setChSig(false);
       await loadAll();
       onRefreshChannels();
@@ -150,6 +204,7 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
     setEditChName(ch.name);
     setEditChColor(ch.color);
     setEditChDesc(ch.description);
+    setEditChFolder(ch.folder || '');
     setEditChSig(ch.signal_fallback);
   };
 
@@ -161,6 +216,7 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
           name: editChName.trim(),
           color: editChColor,
           description: editChDesc.trim(),
+          folder: editChFolder.trim(),
           signal_fallback: editChSig,
         }),
       });
@@ -342,6 +398,7 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
           { id: 'users', label: 'Users' },
           { id: 'signal', label: 'Delivery' },
           { id: 'branding', label: 'Branding' },
+          { id: 'about', label: 'About' },
         ].map((t) => {
           const active = tab === t.id;
           return (
@@ -462,9 +519,14 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
       {/* CHANNELS */}
       {tab === 'channels' && (
         <div className="space-y-4">
+          <datalist id="channel-folders">
+            {existingFolders.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
           <form onSubmit={createChannel} className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
             <h2 className="text-sm font-medium text-[#EDEDED]">Create channel</h2>
-            <div className="grid sm:grid-cols-4 gap-3">
+            <div className="grid sm:grid-cols-5 gap-3">
               <input
                 type="text"
                 required
@@ -483,6 +545,15 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
                 onChange={(e) => setChSlug(e.target.value.toLowerCase())}
                 placeholder="slug"
                 className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] font-mono text-[#EDEDED] placeholder-[#71717A]"
+              />
+              <input
+                type="text"
+                list="channel-folders"
+                value={chFolder}
+                onChange={(e) => setChFolder(e.target.value)}
+                placeholder="Folder (optional)"
+                maxLength={40}
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]"
               />
               <input
                 type="text"
@@ -525,9 +596,15 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
 
                   {/* Header strip */}
                   <div className="flex items-center justify-between gap-3 px-4 pl-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06]">
-                    <div className="min-w-0 flex items-center gap-2">
+                    <div className="min-w-0 flex items-center gap-2 flex-wrap">
                       <span className="font-medium text-[#EDEDED] truncate">{ch.name}</span>
                       <span className="font-mono text-xs text-[#71717A] shrink-0">{ch.slug}</span>
+                      {ch.folder && (
+                        <span className="inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#A1A1A6]">
+                          <Folder className="w-3 h-3 text-[#71717A]" strokeWidth={1.5} />
+                          {ch.folder}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -577,14 +654,25 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
                             className="flex-1 min-w-0 h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
                           />
                         </div>
-                        <input
-                          type="text"
-                          value={editChDesc}
-                          onChange={(e) => setEditChDesc(e.target.value)}
-                          placeholder="Description"
-                          maxLength={200}
-                          className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
-                        />
+                        <div className="grid sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            list="channel-folders"
+                            value={editChFolder}
+                            onChange={(e) => setEditChFolder(e.target.value)}
+                            placeholder="Folder (optional)"
+                            maxLength={40}
+                            className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                          />
+                          <input
+                            type="text"
+                            value={editChDesc}
+                            onChange={(e) => setEditChDesc(e.target.value)}
+                            placeholder="Description"
+                            maxLength={200}
+                            className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                          />
+                        </div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
                             <input
@@ -1146,6 +1234,180 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
             >
               Reset defaults
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* ABOUT */}
+      {tab === 'about' && (
+        <div className="space-y-4 text-[13px]">
+          <div className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={brand.logo_url || '/icons/icon-96x96.png'}
+                alt={brand.app_name}
+                className="w-10 h-10 rounded-lg border border-white/[0.08] object-contain shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold text-[#EDEDED]">Rookery</span>
+                  <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8]">
+                    v{about?.version || '1.2.0'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 mt-1 text-xs">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
+                    }`}
+                  />
+                  {about?.update_available && about.latest_version ? (
+                    <a
+                      href={about.release_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[#FF6B00] font-medium hover:underline"
+                    >
+                      Update available: v{about.latest_version}
+                    </a>
+                  ) : (
+                    <span className="text-[#A1A1A6]">
+                      {about?.latest_version ? 'Up to date with GitHub releases' : 'Running locally (update check unavailable)'}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => refreshAbout(true)}
+                disabled={checkingUpdate}
+                className="h-9 inline-flex items-center gap-1.5 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#EDEDED] px-3 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} strokeWidth={1.5} />
+                Check updates
+              </button>
+              <button
+                type="button"
+                onClick={copyDiagnostics}
+                disabled={!about}
+                className="h-9 inline-flex items-center gap-1.5 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#A1A1A6] hover:text-[#EDEDED] px-3 rounded-lg text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
+                Copy diagnostics
+              </button>
+            </div>
+          </div>
+
+          {about && (
+            <div className="grid sm:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-4 space-y-2">
+                <div className="text-[#71717A] font-medium">Config</div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Source</span>
+                  <span className="font-mono text-[#EDEDED] truncate">{about.config_source}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Custom logo</span>
+                  <span className={`font-mono ${about.has_custom_logo ? 'text-[#30A46C]' : 'text-[#71717A]'}`}>
+                    {about.has_custom_logo ? 'persistent' : 'default'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Timezone</span>
+                  <span className="font-mono text-[#EDEDED]">{about.tz}</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-4 space-y-2">
+                <div className="text-[#71717A] font-medium">Database</div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Engine</span>
+                  <span className="font-mono text-[#EDEDED]">SQLite ({Math.round(about.db_size_bytes / 1024)} KB)</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Records</span>
+                  <span className="font-mono tabular-nums text-[#EDEDED]">
+                    {about.counts.alerts} alerts · {about.counts.channels} ch
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Folders / Sources</span>
+                  <span className="font-mono tabular-nums text-[#EDEDED]">
+                    {about.counts.folders} / {about.counts.sources}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-4 space-y-2">
+                <div className="text-[#71717A] font-medium">Delivery</div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">SMS / Signal</span>
+                  <span className="font-mono text-[#EDEDED]">
+                    {about.delivery.sms ? 'on' : 'off'} / {about.delivery.signal ? 'on' : 'off'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Web Push</span>
+                  <span className="font-mono tabular-nums text-[#EDEDED]">
+                    {about.counts.push_subscriptions} device{about.counts.push_subscriptions === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Python</span>
+                  <span className="font-mono text-[#EDEDED]">{about.python_version}</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/[0.08] bg-[#111114] p-4 space-y-2">
+                <div className="text-[#71717A] font-medium">Auth</div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Passkeys</span>
+                  <span className="font-mono tabular-nums text-[#EDEDED]">{about.counts.passkeys} registered</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">OIDC SSO</span>
+                  <span className={`font-mono ${about.auth.oidc ? 'text-[#30A46C]' : 'text-[#71717A]'}`}>
+                    {about.auth.oidc ? 'enabled' : 'disabled'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#A1A1A6]">Users</span>
+                  <span className="font-mono tabular-nums text-[#EDEDED]">{about.counts.users}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[#71717A]">
+            <span>License: GNU {about?.license || 'AGPL-3.0'}</span>
+            <div className="flex items-center gap-4">
+              <a
+                href={about?.changelog_url || 'https://github.com/Waddle-Tech/Rookery/blob/main/CHANGELOG.md'}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-[#EDEDED]"
+              >
+                Changelog
+              </a>
+              <a
+                href={about?.repo_url || 'https://github.com/Waddle-Tech/Rookery'}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-[#EDEDED]"
+              >
+                GitHub
+              </a>
+              <a
+                href={about?.release_url || 'https://github.com/Waddle-Tech/Rookery/releases'}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-[#EDEDED]"
+              >
+                Releases
+              </a>
+            </div>
           </div>
         </div>
       )}

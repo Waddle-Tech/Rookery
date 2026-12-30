@@ -120,6 +120,7 @@ def init_db() -> str | None:
                 color TEXT NOT NULL DEFAULT '#FF6B00',
                 description TEXT NOT NULL DEFAULT '',
                 signal_fallback INTEGER NOT NULL DEFAULT 0,
+                folder TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             );
 
@@ -228,6 +229,9 @@ def init_db() -> str | None:
         if "oidc_sub" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN oidc_sub TEXT")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oidc_sub ON users(oidc_sub) WHERE oidc_sub IS NOT NULL")
+        ch_cols = {r["name"] for r in conn.execute("PRAGMA table_info(channels)").fetchall()}
+        if "folder" not in ch_cols:
+            conn.execute("ALTER TABLE channels ADD COLUMN folder TEXT NOT NULL DEFAULT ''")
 
         now = utc_now_iso()
         for slug, name, color, desc, sig in DEFAULT_CHANNELS:

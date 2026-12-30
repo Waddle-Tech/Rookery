@@ -25,6 +25,8 @@
 - **Unified alert feed** with real-time Server-Sent Events (SSE), severity filters, full-text search, deduplication (`×2`, `×3`), and active-only default view (resolved alerts move out of your main feed).
 - **One-tap triage** — mark alerts as **Seen** (eye icon), **Resolve** (leaves the alert in place, moves it off Active), or **Ignore** (permanently mutes matching future webhooks; undo anytime under **Preferences → Ignored alerts**).
 - **Native Web Push (VAPID)** — installable on iOS, Android, and desktop as a Progressive Web App with instant background push notifications and a clean monochrome status-bar badge.
+- **Channel folders & collapsible sidebar** — group related channels into folders, filter alerts by folder, and scroll channels independently while keeping the version badge and **Sign out** always visible.
+- **About & update checks** — clickable version badge opens an About modal from anywhere; **Admin → About** shows runtime status, manual GitHub release checks, and redacted diagnostics copy.
 - **Multi-user & per-channel controls** — assign channels per user, set minimum severity (`Info+` / `Warn+` / `Crit`), configure **Quiet Hours** (with critical override), and **Mute** channels for `1h`, `8h`, or a **custom duration** (`min` / `hr`).
 - **Pluggable SMS / Texting** — supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS API with customizable message and payload templates. All SMS secrets stay strictly in `config.yaml` / `.env` (never stored in SQLite).
 - **Optional Signal backup** — sidecar profile using `signal-cli-rest-api` for free secondary delivery when push isn't delivered or on critical alerts.
@@ -189,7 +191,7 @@ Verify it's healthy:
 
 ```bash
 curl http://localhost:8000/api/health
-# {"status":"ok","service":"rookery","version":"1.1.2"}
+# {"status":"ok","service":"rookery","version":"1.2.0"}
 ```
 
 Open `APP_URL` in your browser and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.

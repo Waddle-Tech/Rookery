@@ -3,6 +3,21 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-30
+
+### Added
+- **About modal & Admin → About tab:**
+  - Clickable version badge (`v1.2.0`) in the sidebar footer and mobile header opens a quick **About** modal from anywhere without leaving the feed (with version, update status dot, config/branding/delivery summary, and Changelog/GitHub links).
+  - New **Admin → About** tab with a 2×2 runtime status grid (`Config`, `Database`, `Delivery`, `Auth`), manual **Check updates** button (cached 6h against GitHub releases, fails gracefully offline), and a redacted **Copy diagnostics** button (zero secrets).
+- **Channel Folders:**
+  - Optional `folder` field on channels (`channels.folder` column with automatic idempotent migration).
+  - Group channels into collapsible folders in the sidebar (collapse state persisted in `localStorage`) and filter the alert feed by folder on both desktop and mobile.
+  - Manage folders directly in **Admin → Channels** (with autocomplete from existing folder names).
+
+### Changed
+- Made the desktop sidebar sticky to the viewport height (`md:sticky md:top-0 md:h-dvh`) with an independently scrolling Channels list so **Version** and **Sign out** always stay visible.
+- Bumped application version to `1.2.0` (`/api/health`, FastAPI metadata, and frontend `package.json`).
+
 ## [1.1.2] - 2026-12-30
 
 ### Fixed

@@ -23,6 +23,7 @@ export interface Channel {
   color: string;
   description: string;
   signal_fallback: boolean;
+  folder?: string;
   subscribed?: boolean;
   min_severity?: Severity;
   muted_until?: string | null;
@@ -140,4 +141,42 @@ export interface IgnoredRule {
   external_key: string | null;
   created_by: string;
   created_at: string;
+}
+
+export interface AboutInfo {
+  version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string;
+  checked_at: string;
+  repo_url: string;
+  changelog_url: string;
+  license: string;
+  config_source: 'config.yaml' | 'env';
+  has_custom_logo: boolean;
+  delivery: {
+    push: boolean;
+    sms: boolean;
+    signal: boolean;
+  };
+  auth: {
+    passkeys: boolean;
+    oidc: boolean;
+  };
+}
+
+export interface AdminAboutInfo extends AboutInfo {
+  config_file: string;
+  db_size_bytes: number;
+  python_version: string;
+  tz: string;
+  counts: {
+    users: number;
+    channels: number;
+    folders: number;
+    sources: number;
+    alerts: number;
+    push_subscriptions: number;
+    passkeys: number;
+  };
 }

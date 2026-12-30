@@ -7,6 +7,7 @@ import {
   CheckCheck,
   ExternalLink,
   Eye,
+  Folder,
   Search,
   Send,
   Trash2,
@@ -72,7 +73,11 @@ export const FeedView: React.FC<Props> = ({
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
   const activeChannelObj = channels.find((c) => c.slug === selectedChannel);
-  const pageTitle = activeChannelObj ? `#${activeChannelObj.name}` : 'All alerts';
+  const activeFolder = selectedChannel.startsWith('folder:') ? selectedChannel.slice('folder:'.length) : null;
+  const pageTitle = activeFolder ? activeFolder : activeChannelObj ? `#${activeChannelObj.name}` : 'All alerts';
+  const folderNames = Array.from(
+    new Set(channels.map((c) => (c.folder || '').trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
 
   return (
     <div className="space-y-4">
@@ -123,6 +128,28 @@ export const FeedView: React.FC<Props> = ({
           All
           {totalFiring > 0 && <span className="font-mono text-[#FF6B00]">{totalFiring}</span>}
         </button>
+        {folderNames.map((fname) => {
+          const fkey = `folder:${fname}`;
+          const active = selectedChannel === fkey;
+          const fCount = channels
+            .filter((c) => (c.folder || '').trim() === fname)
+            .reduce((sum, c) => sum + (c.firing_count || 0), 0);
+          return (
+            <button
+              key={fkey}
+              onClick={() => onSelectChannel(fkey)}
+              className={`shrink-0 h-8 px-3 rounded-lg text-xs font-medium border transition-colors duration-150 cursor-pointer flex items-center gap-1.5 tabular-nums ${
+                active
+                  ? 'bg-[#18181C] text-[#EDEDED] border-[#FF6B00]/60'
+                  : 'bg-[#111114] text-[#A1A1A6] border-white/[0.08]'
+              }`}
+            >
+              <Folder className="w-3.5 h-3.5 text-[#71717A]" strokeWidth={1.5} />
+              {fname}
+              {fCount > 0 && <span className="font-mono text-[#E5484D]">{fCount}</span>}
+            </button>
+          );
+        })}
         {channels.map((ch) => {
           const active = selectedChannel === ch.slug;
           return (

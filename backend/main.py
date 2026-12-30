@@ -3,15 +3,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import platform
 import re
 import secrets
 import sqlite3
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlparse
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,10 +32,12 @@ from auth import (
     verify_password,
 )
 from config import (
+    CONFIG_FILE,
     COOKIE_MAX_AGE,
     COOKIE_NAME,
     COOKIE_SECURE,
     DATA_DIR,
+    DB_PATH,
     OIDC_ADMIN_GROUP,
     OIDC_AUTO_PROVISION,
     OIDC_DISPLAY_NAME,
@@ -42,11 +47,13 @@ from config import (
     SMS_BASIC_PASS,
     SMS_CLIENT_ID,
     SMS_CLIENT_SECRET,
+    SMS_ENABLED,
     SMS_FROM_NUMBER,
     SMS_SCOPE,
     SMS_TOKEN_URL,
     SMS_TO_NUMBER,
     SMS_TWILIO_TOKEN,
+    TZ_NAME,
 )
 from db import (
     FETCH_ALERT_SQL,
@@ -126,7 +133,52 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Rookery", version="1.1.2", lifespan=lifespan)
+APP_VERSION = "1.2.0"
+REPO_URL = "https://github.com/Waddle-Tech/Rookery"
+CHANGELOG_URL = "https://github.com/Waddle-Tech/Rookery/blob/main/CHANGELOG.md"
+_UPDATE_CACHE_TTL_SEC = 6 * 3600
+_update_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _parse_semver(v: str) -> tuple[int, ...]:
+    nums = re.findall(r"\d+", v.lstrip("vV"))
+    return tuple(int(n) for n in nums[:3]) if nums else (0,)
+
+
+def _check_latest_release(force: bool = False) -> dict[str, Any]:
+    now = time.monotonic()
+    cached = _update_cache.get("data")
+    if not force and cached is not None and (now - float(_update_cache.get("ts", 0.0))) < _UPDATE_CACHE_TTL_SEC:
+        return cached
+    result: dict[str, Any] = {
+        "latest_version": None,
+        "update_available": False,
+        "release_url": f"{REPO_URL}/releases",
+        "checked_at": utc_now_iso(),
+    }
+    try:
+        with httpx.Client(timeout=4.0, follow_redirects=True) as client:
+            resp = client.get(
+                "https://api.github.com/repos/Waddle-Tech/Rookery/releases/latest",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"Rookery/{APP_VERSION}"},
+            )
+        if resp.status_code == 200:
+            payload = resp.json()
+            tag = str(payload.get("tag_name") or "").strip().lstrip("vV")
+            if tag:
+                result["latest_version"] = tag
+                result["update_available"] = _parse_semver(tag) > _parse_semver(APP_VERSION)
+                html_url = str(payload.get("html_url") or "").strip()
+                if html_url.startswith("https://"):
+                    result["release_url"] = html_url
+    except Exception:
+        pass
+    _update_cache["ts"] = now
+    _update_cache["data"] = result
+    return result
+
+
+app = FastAPI(title="Rookery", version=APP_VERSION, lifespan=lifespan)
 
 
 # --- Pydantic Models ---
@@ -195,6 +247,7 @@ class ChannelCreateBody(BaseModel):
     color: str = "#FF6B00"
     description: str = ""
     signal_fallback: bool = False
+    folder: str = Field(default="", max_length=40)
 
 
 class ChannelUpdateBody(BaseModel):
@@ -202,6 +255,7 @@ class ChannelUpdateBody(BaseModel):
     description: str | None = Field(default=None, max_length=200)
     color: str | None = None
     signal_fallback: bool | None = None
+    folder: str | None = Field(default=None, max_length=40)
 
 
 class SourceCreateBody(BaseModel):
@@ -290,7 +344,70 @@ async def _transition_alert(alert_id: int, new_status: str, user: dict[str, Any]
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "service": "rookery", "version": "1.1.2"}
+    return {"status": "ok", "service": "rookery", "version": APP_VERSION}
+
+
+def _build_about_payload(refresh: bool = False) -> dict[str, Any]:
+    with db_conn() as conn:
+        settings = get_settings(conn)
+    upd = _check_latest_release(force=refresh)
+    signal_ok = settings.get("signal_enabled", "false").lower() == "true" and bool(
+        (settings.get("signal_sender_number") or "").strip()
+    )
+    sms_ok = SMS_ENABLED or settings.get("sms_enabled", "false").lower() == "true"
+    return {
+        "version": APP_VERSION,
+        "latest_version": upd["latest_version"],
+        "update_available": upd["update_available"],
+        "release_url": upd["release_url"],
+        "checked_at": upd["checked_at"],
+        "repo_url": REPO_URL,
+        "changelog_url": CHANGELOG_URL,
+        "license": "AGPL-3.0",
+        "config_source": "config.yaml" if CONFIG_FILE.is_file() else "env",
+        "has_custom_logo": _find_brand_logo() is not None,
+        "delivery": {
+            "push": True,
+            "sms": bool(sms_ok),
+            "signal": bool(signal_ok),
+        },
+        "auth": {
+            "passkeys": True,
+            "oidc": oidc_is_configured(),
+        },
+    }
+
+
+@app.get("/api/v1/about")
+def get_about(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return _build_about_payload(refresh=False)
+
+
+@app.get("/api/v1/admin/about")
+def get_admin_about(
+    refresh: bool = Query(False),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    data = _build_about_payload(refresh=refresh)
+    db_size = DB_PATH.stat().st_size if DB_PATH.is_file() else 0
+    with db_conn() as conn:
+        counts = {
+            "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+            "channels": conn.execute("SELECT COUNT(*) FROM channels").fetchone()[0],
+            "folders": conn.execute("SELECT COUNT(DISTINCT folder) FROM channels WHERE folder != ''").fetchone()[0],
+            "sources": conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0],
+            "alerts": conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0],
+            "push_subscriptions": conn.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0],
+            "passkeys": conn.execute("SELECT COUNT(*) FROM passkeys").fetchone()[0],
+        }
+    return {
+        **data,
+        "config_file": str(CONFIG_FILE),
+        "db_size_bytes": db_size,
+        "python_version": platform.python_version(),
+        "tz": TZ_NAME,
+        "counts": counts,
+    }
 
 
 # --- Auth ---
@@ -682,6 +799,7 @@ def list_user_channels(user: dict[str, Any] = Depends(get_current_user)) -> dict
                 "color": r["color"],
                 "description": r["description"],
                 "signal_fallback": bool(r["signal_fallback"]),
+                "folder": r["folder"] if "folder" in r.keys() else "",
                 "subscribed": bool(r["subscribed"]),
                 "min_severity": r["min_severity"],
                 "muted_until": r["muted_until"],
@@ -780,6 +898,7 @@ def update_my_channel_pref(
 @app.get("/api/v1/alerts")
 def list_alerts(
     channel: str | None = None,
+    folder: str | None = None,
     severity: str | None = None,
     status_filter: str | None = Query(None, alias="status"),
     q: str | None = None,
@@ -795,7 +914,10 @@ def list_alerts(
             where.append("a.channel_id IN (SELECT channel_id FROM user_channels WHERE user_id = ?)")
             params.append(user["id"])
 
-        if channel and channel != "all":
+        if folder and folder.strip():
+            where.append("c.folder = ?")
+            params.append(folder.strip())
+        elif channel and channel != "all":
             where.append("c.slug = ?")
             params.append(channel.strip().lower())
         if severity and severity in {"info", "warn", "critical"}:
@@ -1205,8 +1327,16 @@ def admin_create_channel(body: ChannelCreateBody, admin: dict[str, Any] = Depend
         if conn.execute("SELECT id FROM channels WHERE slug = ?", (slug,)).fetchone():
             raise HTTPException(status_code=409, detail="Channel slug already exists")
         cur = conn.execute(
-            "INSERT INTO channels (slug, name, color, description, signal_fallback, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (slug, body.name.strip()[:40], body.color.strip()[:16], body.description.strip()[:200], 1 if body.signal_fallback else 0, utc_now_iso()),
+            "INSERT INTO channels (slug, name, color, description, signal_fallback, folder, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                slug,
+                body.name.strip()[:40],
+                body.color.strip()[:16],
+                body.description.strip()[:200],
+                1 if body.signal_fallback else 0,
+                body.folder.strip()[:40],
+                utc_now_iso(),
+            ),
         )
         cid = cur.lastrowid
         for ar in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall():
@@ -1245,6 +1375,9 @@ def admin_update_channel(
     if body.signal_fallback is not None:
         updates.append("signal_fallback = ?")
         params.append(1 if body.signal_fallback else 0)
+    if body.folder is not None:
+        updates.append("folder = ?")
+        params.append(body.folder.strip()[:40])
 
     with db_conn() as conn:
         existing = conn.execute("SELECT id FROM channels WHERE id = ?", (channel_id,)).fetchone()
