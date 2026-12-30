@@ -126,7 +126,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Rookery", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="Rookery", version="1.1.1", lifespan=lifespan)
 
 
 # --- Pydantic Models ---
@@ -290,7 +290,7 @@ async def _transition_alert(alert_id: int, new_status: str, user: dict[str, Any]
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "service": "rookery", "version": "1.1.0"}
+    return {"status": "ok", "service": "rookery", "version": "1.1.1"}
 
 
 # --- Auth ---

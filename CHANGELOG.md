@@ -3,6 +3,19 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-30
+
+### Added
+- **Optional `/data/config.yaml` support:**
+  - Load core, Signal, SMS, OIDC, admin bootstrap, JWT, and VAPID settings from `./data/config.yaml` via `PyYAML` (override path with `CONFIG_FILE`).
+  - Precedence is **non-empty environment variables → `config.yaml` → built-in defaults**, keeping existing `.env`-only deployments and Docker one-liners 100% compatible.
+  - Added [`config.example.yaml`](config.example.yaml) documenting every available option.
+
+### Changed
+- Slimmed down `docker-compose.yml` and `.env.example` to keep only core Docker/Traefik/bootstrap variables; optional Signal, SMS, and OIDC settings now live cleanly in `config.yaml`.
+- Updated `AdminView.tsx` SMS secret status labels and `README.md` examples to reference `config.yaml`.
+- Bumped application version to `1.1.1` (`/api/health`, FastAPI metadata, and frontend `package.json`).
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

@@ -1,0 +1,81 @@
+# Rookery configuration file (optional)
+# Save as ./data/config.yaml and restrict permissions: chmod 600 ./data/config.yaml
+#
+# - Every section and key below is optional; delete or comment out what you don't use.
+# - Non-empty environment variables always override values set in this file.
+# - Secrets (SMS, OIDC, JWT, VAPID) are read only from here or env vars and are
+#   NEVER stored in the SQLite database.
+# - Restart Rookery after editing: docker compose restart rookery
+
+# --- Core App Settings ---
+# Exact browser URL. Use https:// in production (required for Android/iOS Web Push).
+app_url: http://localhost:8000
+
+# Timezone used for Quiet Hours (e.g., America/Denver, Europe/London, UTC).
+tz: UTC
+
+# Contact URI included in VAPID Web Push requests.
+vapid_subject: mailto:alerts@example.com
+
+# Optional override for Secure session cookie flag.
+# Defaults to true when app_url starts with https://, false otherwise.
+# cookie_secure: true
+
+# Optional fixed JWT signing secret. Leave blank/commented to auto-generate and
+# persist in ./data/jwt.secret on first startup.
+# jwt_secret: ""
+
+# --- Initial Admin Account (used only on first startup) ---
+admin:
+  username: admin
+  # Leave blank/commented to auto-generate a bootstrap password in container logs.
+  password: ""
+
+# --- Optional Signal Backup (docker compose --profile signal up -d) ---
+signal:
+  api_url: http://signal-api:8080
+  # Dedicated sender phone number in E.164 format (e.g., "+15550001111").
+  sender_number: ""
+
+# --- Optional SMS / Texting Gateway ---
+sms:
+  enabled: false
+  # Delivery mode: critical_only | fallback | all | off
+  mode: critical_only
+  # Quote phone numbers so YAML keeps them as strings.
+  from_number: ""
+  to_number: ""
+
+  # Option A: Generic HTTP / OAuth2 / Bearer / Basic (JSON)
+  api_url: ""
+  token_url: ""
+  client_id: ""
+  client_secret: ""
+  scope: sms:send
+  # Static Bearer token (for Bearer auth):
+  api_token: ""
+  # HTTP Basic password (username is configured in Admin -> Delivery):
+  basic_pass: ""
+
+  # Option B: Twilio (set Provider to Twilio and Account SID in Admin -> Delivery)
+  twilio_token: ""
+
+# --- Optional OIDC Single Sign-On (Authentik, Pocket ID, Authelia, Keycloak, etc.) ---
+# Callback / Redirect URI: https://alerts.yourdomain.com/api/v1/auth/oidc/callback
+oidc:
+  enabled: false
+  issuer_url: ""
+  client_id: ""
+  client_secret: ""
+  scopes: openid email profile
+  display_name: SSO
+  # Auto-create member accounts on first SSO login.
+  auto_provision: false
+  # Optional OIDC group name that grants the Rookery admin role.
+  admin_group: ""
+
+# --- Optional Custom VAPID Keys (Web Push) ---
+# Leave blank/commented to auto-generate and persist in ./data/vapid.json.
+# vapid:
+#   private_key: ""
+#   public_key: ""

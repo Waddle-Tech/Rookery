@@ -832,8 +832,8 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
                   <div className="h-9 flex items-center bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs">
                     <span className={settings.sms_has_twilio_token === 'true' ? 'text-[#4CC38A]' : 'text-[#71717A]'}>
                       {settings.sms_has_twilio_token === 'true'
-                        ? 'SMS_TWILIO_TOKEN configured in .env'
-                        : 'Set SMS_TWILIO_TOKEN in .env'}
+                        ? 'SMS_TWILIO_TOKEN configured in config.yaml / .env'
+                        : 'Set sms.twilio_token in config.yaml (or SMS_TWILIO_TOKEN env)'}
                     </span>
                   </div>
                 </div>
@@ -903,8 +903,8 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
                       <div className="h-9 flex items-center bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs">
                         <span className={settings.sms_has_secret === 'true' ? 'text-[#4CC38A]' : 'text-[#71717A]'}>
                           {settings.sms_has_secret === 'true'
-                            ? 'SMS_CLIENT_SECRET configured in .env'
-                            : 'Set SMS_CLIENT_SECRET in .env'}
+                            ? 'SMS_CLIENT_SECRET configured in config.yaml / .env'
+                            : 'Set sms.client_secret in config.yaml (or SMS_CLIENT_SECRET env)'}
                         </span>
                       </div>
                     </div>
@@ -917,8 +917,8 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
                     <div className="h-9 flex items-center bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs">
                       <span className={settings.sms_has_api_token === 'true' ? 'text-[#4CC38A]' : 'text-[#71717A]'}>
                         {settings.sms_has_api_token === 'true'
-                          ? 'SMS_API_TOKEN configured in .env'
-                          : 'Set SMS_API_TOKEN in .env'}
+                          ? 'SMS_API_TOKEN configured in config.yaml / .env'
+                          : 'Set sms.api_token in config.yaml (or SMS_API_TOKEN env)'}
                       </span>
                     </div>
                   </div>
@@ -941,8 +941,8 @@ export const AdminView: React.FC<Props> = ({ brand, onBrandUpdated, onRefreshCha
                       <div className="h-9 flex items-center bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs">
                         <span className={settings.sms_has_basic_pass === 'true' ? 'text-[#4CC38A]' : 'text-[#71717A]'}>
                           {settings.sms_has_basic_pass === 'true'
-                            ? 'SMS_BASIC_PASS configured in .env'
-                            : 'Set SMS_BASIC_PASS in .env'}
+                            ? 'SMS_BASIC_PASS configured in config.yaml / .env'
+                            : 'Set sms.basic_pass in config.yaml (or SMS_BASIC_PASS env)'}
                         </span>
                       </div>
                     </div>

@@ -26,7 +26,7 @@
 - **One-tap triage** — mark alerts as **Seen** (eye icon), **Resolve** (leaves the alert in place, moves it off Active), or **Ignore** (permanently mutes matching future webhooks; undo anytime under **Preferences → Ignored alerts**).
 - **Native Web Push (VAPID)** — installable on iOS, Android, and desktop as a Progressive Web App with instant background push notifications and a clean monochrome status-bar badge.
 - **Multi-user & per-channel controls** — assign channels per user, set minimum severity (`Info+` / `Warn+` / `Crit`), configure **Quiet Hours** (with critical override), and **Mute** channels for `1h`, `8h`, or a **custom duration** (`min` / `hr`).
-- **Pluggable SMS / Texting** — supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS API with customizable message and payload templates. All SMS secrets stay strictly in `.env` (never stored in SQLite).
+- **Pluggable SMS / Texting** — supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS API with customizable message and payload templates. All SMS secrets stay strictly in `config.yaml` / `.env` (never stored in SQLite).
 - **Optional Signal backup** — sidecar profile using `signal-cli-rest-api` for free secondary delivery when push isn't delivered or on critical alerts.
 - **Built-in Branding customization** — change the app name, tagline, logo, and theme colors from **Admin → Branding** without rebuilding the image.
 - **Passkeys & OIDC SSO** — native WebAuthn passkey sign-in (Face ID, Touch ID, Android biometrics, YubiKey) plus OpenID Connect SSO with PKCE (`S256`) for Authentik, Pocket ID, Authelia, Keycloak, and more.
@@ -156,7 +156,7 @@ services:
       - ./data/signal:/home/.local/share/signal-cli
 ```
 
-Or download the full `docker-compose.yml` + `.env.example` (includes optional SMS and Signal backup variables):
+Or download the full `docker-compose.yml`, `.env.example`, and optional `config.example.yaml`:
 
 ```bash
 mkdir rookery && cd rookery
@@ -164,6 +164,18 @@ curl -fsSL https://raw.githubusercontent.com/Waddle-Tech/Rookery/main/docker-com
 curl -fsSL https://raw.githubusercontent.com/Waddle-Tech/Rookery/main/.env.example -o .env
 chmod 600 .env
 ```
+
+#### Optional `config.yaml`
+
+Instead of juggling dozens of environment variables for SMS, Signal, or OIDC, put them in `./data/config.yaml` (see [`config.example.yaml`](config.example.yaml) for every available option):
+
+```bash
+mkdir -p ./data
+curl -fsSL https://raw.githubusercontent.com/Waddle-Tech/Rookery/main/config.example.yaml -o ./data/config.yaml
+chmod 600 ./data/config.yaml
+```
+
+Configuration precedence is: **non-empty environment variables → `./data/config.yaml` → built-in defaults**. Existing `.env`-only setups keep working without changes.
 
 Edit `.env` (`APP_URL`, `VAPID_SUBJECT`, `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `TZ`), then start:
 
@@ -177,7 +189,7 @@ Verify it's healthy:
 
 ```bash
 curl http://localhost:8000/api/health
-# {"status":"ok","service":"rookery","version":"1.0.0"}
+# {"status":"ok","service":"rookery","version":"1.1.1"}
 ```
 
 Open `APP_URL` in your browser and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
@@ -347,9 +359,9 @@ rest_command:
 
 Rookery supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS gateway.
 
-**Security design:** All SMS secrets (`SMS_CLIENT_SECRET`, `SMS_API_TOKEN`, `SMS_BASIC_PASS`, `SMS_TWILIO_TOKEN`) are read strictly from `.env` and are **never stored in SQLite**. The Admin UI displays read-only status badges showing whether each secret is set in `.env`.
+**Security design:** All SMS secrets (`twilio_token`, `client_secret`, `api_token`, `basic_pass`) are read strictly from `./data/config.yaml` or environment variables and are **never stored in SQLite**. The Admin UI displays read-only status badges showing whether each secret is configured.
 
-### Delivery Modes (`SMS_MODE` or **Admin → Delivery**)
+### Delivery Modes (`sms.mode` / `SMS_MODE` or **Admin → Delivery**)
 | Mode | Behavior |
 |---|---|
 | `critical_only` | Texts you for `critical` alerts (recommended default) |
@@ -359,46 +371,48 @@ Rookery supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** J
 
 ### Option 1 — Twilio
 
-1. In your `.env`:
-   ```env
-   SMS_ENABLED=true
-   SMS_MODE=critical_only
-   SMS_FROM_NUMBER=+15551230000
-   SMS_TO_NUMBER=+15551239999
-   SMS_TWILIO_TOKEN=your_twilio_auth_token
+1. Add the `sms` section to `./data/config.yaml` *(equivalent `SMS_*` env vars also work)*:
+   ```yaml
+   sms:
+     enabled: true
+     mode: critical_only
+     from_number: "+15551230000"
+     to_number: "+15551239999"
+     twilio_token: "your_twilio_auth_token"
    ```
-2. Restart the container: `docker compose up -d rookery`.
+2. Restart the container: `docker compose restart rookery`.
 3. In Rookery, open **Admin → Delivery → SMS gateway**:
    - Set **Provider** to `Twilio`.
    - Enter your **Twilio Account SID** (`AC...`).
-   - Confirm `SMS_TWILIO_TOKEN configured in .env` shows green.
+   - Confirm `SMS_TWILIO_TOKEN configured in config.yaml / .env` shows green.
    - Click **Save settings**, then **Send test SMS**.
 
 ### Option 2 — Generic HTTP / OAuth2 (JSON)
 
 Works with custom PBX/VoIP SMS APIs, Telnyx, Plivo, or internal messaging gateways.
 
-1. In your `.env` (set only the secret matching your auth type):
-   ```env
-   SMS_ENABLED=true
-   SMS_MODE=critical_only
-   SMS_FROM_NUMBER=5551230000
-   SMS_TO_NUMBER=5551239999
+1. Add the `sms` section to `./data/config.yaml` (set only the secret matching your auth type; equivalent `SMS_*` env vars also work):
+   ```yaml
+   sms:
+     enabled: true
+     mode: critical_only
+     from_number: "5551230000"
+     to_number: "5551239999"
 
-   SMS_API_URL=https://api.example.com/v1/sms
-   # For OAuth2 (client_credentials):
-   SMS_TOKEN_URL=https://api.example.com/auth/token
-   SMS_CLIENT_ID=your_client_id
-   SMS_CLIENT_SECRET=your_client_secret
-   SMS_SCOPE=sms:send
+     api_url: https://api.example.com/v1/sms
+     # For OAuth2 (client_credentials):
+     token_url: https://api.example.com/auth/token
+     client_id: your_client_id
+     client_secret: your_client_secret
+     scope: sms:send
 
-   # Or for static Bearer auth:
-   # SMS_API_TOKEN=your_bearer_token
+     # Or for static Bearer auth:
+     # api_token: your_bearer_token
 
-   # Or for HTTP Basic auth (set username in Admin UI):
-   # SMS_BASIC_PASS=your_password
+     # Or for HTTP Basic auth (set username in Admin UI):
+     # basic_pass: your_password
    ```
-2. Restart the container: `docker compose up -d rookery`.
+2. Restart the container: `docker compose restart rookery`.
 3. In Rookery, open **Admin → Delivery → SMS gateway**:
    - Set **Provider** to `Generic HTTP / OAuth2 (JSON)`.
    - Choose **Auth type** (`OAuth2`, `Bearer`, `Basic`, or `None`).
@@ -509,23 +523,24 @@ Works out of the box on HTTPS (or `http://localhost:8000`) — no extra `.env` c
 3. Next time you sign in, tap **Sign in with Passkey** on the login screen.
 
 ### OIDC Single Sign-On
-Supports any standards-compliant OpenID Connect provider (Authentik, Pocket ID, Authelia, Keycloak, Google, etc.) using Authorization Code Flow + **PKCE (`S256`)**. `OIDC_CLIENT_SECRET` is read strictly from `.env` and never stored in SQLite.
+Supports any standards-compliant OpenID Connect provider (Authentik, Pocket ID, Authelia, Keycloak, Google, etc.) using Authorization Code Flow + **PKCE (`S256`)**. `client_secret` is read strictly from `./data/config.yaml` or environment variables and never stored in SQLite.
 
 1. In your identity provider, create an OIDC application with:
    - **Redirect / Callback URI:** `https://alerts.yourdomain.com/api/v1/auth/oidc/callback`
-   - **Scopes:** `openid email profile` *(add `groups` if using `OIDC_ADMIN_GROUP`)*
-2. Add these values to `.env` and restart (`docker compose up -d rookery`):
-   ```env
-   OIDC_ENABLED=true
-   OIDC_ISSUER_URL=https://auth.yourdomain.com/application/o/rookery/
-   OIDC_CLIENT_ID=your-client-id
-   OIDC_CLIENT_SECRET=your-client-secret
-   OIDC_SCOPES=openid email profile
-   OIDC_DISPLAY_NAME=Authentik
-   # Optional: auto-create member accounts on first SSO login
-   OIDC_AUTO_PROVISION=false
-   # Optional: grant admin role to users in this OIDC group
-   OIDC_ADMIN_GROUP=
+   - **Scopes:** `openid email profile` *(add `groups` if using `admin_group`)*
+2. Add the `oidc` section to `./data/config.yaml` (equivalent `OIDC_*` env vars also work) and restart (`docker compose restart rookery`):
+   ```yaml
+   oidc:
+     enabled: true
+     issuer_url: https://auth.yourdomain.com/application/o/rookery/
+     client_id: your-client-id
+     client_secret: your-client-secret
+     scopes: openid email profile
+     display_name: Authentik
+     # Optional: auto-create member accounts on first SSO login
+     auto_provision: false
+     # Optional: grant admin role to users in this OIDC group
+     admin_group: ""
    ```
 3. A **Sign in with Authentik** button appears automatically on the login screen.
 
@@ -546,7 +561,7 @@ Open **Admin → Branding** to customize your instance without editing files:
 - Passwords are hashed with **Argon2**; sessions use signed `HttpOnly` / `SameSite=Lax` cookies (`Secure` automatically enabled when `APP_URL` starts with `https://`).
 - Changing a user's password increments `token_version`, invalidating older sessions.
 - Webhook source tokens are hashed before storage and shown only at creation time.
-- SMS credentials are read strictly from `.env` and never persisted in SQLite.
+- SMS and OIDC credentials are read strictly from `config.yaml` / environment variables and never persisted in SQLite.
 - Container runs with `no-new-privileges:true` and stores all persistent data inside `./data`.
 
 ## Building From Source
