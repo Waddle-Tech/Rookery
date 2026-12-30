@@ -227,7 +227,7 @@ export default function App() {
   }
 
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
-  const versionLabel = `v${about?.version || '1.2.0'}`;
+  const versionLabel = `v${about?.version || '1.1.3'}`;
   const ungroupedChannels = channels.filter((c) => !(c.folder || '').trim());
   const folderMap = new Map<string, Channel[]>();
   for (const ch of channels) {

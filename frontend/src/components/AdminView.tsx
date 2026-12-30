@@ -93,10 +93,10 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
       setAbout(res);
       notify(
         res.update_available && res.latest_version
-          ? `Update available: v${res.latest_version}`
+          ? `You are on release v${res.version}. Current release is v${res.latest_version}`
           : res.latest_version
-            ? 'You are on the latest release'
-            : 'Checked (GitHub releases unreachable)'
+            ? 'Up to date'
+            : 'Unable to check for updates'
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Update check failed', true);
@@ -1252,27 +1252,31 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-[#EDEDED]">Rookery</span>
                   <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8]">
-                    v{about?.version || '1.2.0'}
+                    v{about?.version || '1.1.3'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1 text-xs">
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                       about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
                     }`}
                   />
                   {about?.update_available && about.latest_version ? (
-                    <a
-                      href={about.release_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[#FF6B00] font-medium hover:underline"
-                    >
-                      Update available: v{about.latest_version}
-                    </a>
+                    <span className="text-[#A1A1A6]">
+                      Not up to date — you are on release{' '}
+                      <span className="font-mono text-[#EDEDED]">v{about.version}</span>, the current release is{' '}
+                      <a
+                        href={about.release_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-mono text-[#FF6B00] font-medium hover:underline"
+                      >
+                        v{about.latest_version}
+                      </a>
+                    </span>
                   ) : (
                     <span className="text-[#A1A1A6]">
-                      {about?.latest_version ? 'Up to date with GitHub releases' : 'Running locally (update check unavailable)'}
+                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.3'}`}
                     </span>
                   )}
                 </div>

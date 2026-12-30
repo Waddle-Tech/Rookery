@@ -30,7 +30,7 @@ export const AboutModal: React.FC<Props> = ({
 
   if (!open) return null;
 
-  const version = about?.version || '1.2.0';
+  const version = about?.version || '1.1.3';
   const deliveryParts = ['Push'];
   if (about?.delivery.sms) deliveryParts.push('SMS');
   if (about?.delivery.signal) deliveryParts.push('Signal');
@@ -70,25 +70,35 @@ export const AboutModal: React.FC<Props> = ({
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-[#0A0A0C] px-3.5 py-2.5">
-            <span className="text-xs text-[#A1A1A6]">Version</span>
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-xs tabular-nums font-medium text-[#EDEDED]">v{version}</span>
-              {about?.update_available && about.latest_version ? (
+          <div className="rounded-lg border border-white/[0.08] bg-[#0A0A0C] px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-[#A1A1A6]">Version</span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-xs tabular-nums font-medium text-[#EDEDED]">v{version}</span>
+                {about?.update_available && about.latest_version ? (
+                  <span className="text-xs px-1.5 py-0.5 rounded bg-[#FF6B00]/15 text-[#FF6B00]">
+                    Not up to date
+                  </span>
+                ) : (
+                  <span className="text-xs px-1.5 py-0.5 rounded bg-[#30A46C]/15 text-[#30A46C]">
+                    Up to date
+                  </span>
+                )}
+              </div>
+            </div>
+            {about?.update_available && about.latest_version && (
+              <p className="text-xs text-[#A1A1A6]">
+                You are on release <span className="font-mono text-[#EDEDED]">v{version}</span>. The current release is{' '}
                 <a
                   href={about.release_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="text-xs px-1.5 py-0.5 rounded bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00]/25"
+                  className="font-mono text-[#FF6B00] font-medium hover:underline"
                 >
-                  v{about.latest_version} available
+                  v{about.latest_version}
                 </a>
-              ) : (
-                <span className="text-xs px-1.5 py-0.5 rounded bg-[#30A46C]/15 text-[#30A46C]">
-                  {about?.latest_version ? 'Latest' : 'Installed'}
-                </span>
-              )}
-            </div>
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2.5 text-xs">
