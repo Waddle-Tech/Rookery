@@ -138,22 +138,25 @@ def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str,
     return user
 
 
-def authenticate_source(request: Request) -> dict[str, Any]:
+def authenticate_source(request: Request, token_override: str | None = None) -> dict[str, Any]:
     from db import db_conn, utc_now_iso
 
-    raw_token = ""
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.lower().startswith("bearer "):
-        raw_token = auth_header[7:].strip()
-    elif auth_header.lower().startswith("basic "):
-        try:
-            decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
-            _, _, pw = decoded.partition(":")
-            raw_token = pw.strip()
-        except Exception:
-            raw_token = ""
+    raw_token = (token_override or "").strip()
+    if not raw_token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            raw_token = auth_header[7:].strip()
+        elif auth_header.lower().startswith("basic "):
+            try:
+                decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
+                _, _, pw = decoded.partition(":")
+                raw_token = pw.strip()
+            except Exception:
+                raw_token = ""
     if not raw_token:
         raw_token = request.query_params.get("token", "").strip()
+    if not raw_token:
+        raw_token = request.headers.get("X-Gotify-Key", "").strip()
     if not raw_token:
         raw_token = request.headers.get("X-WT-Token", "").strip()
 

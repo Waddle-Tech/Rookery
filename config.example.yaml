@@ -30,11 +30,14 @@ admin:
   username: admin
   password: "${ADMIN_PASSWORD}"
 
-# --- Optional Signal Backup (docker compose --profile signal up -d) ---
+# --- Optional Signal Delivery (docker compose --profile signal up -d) ---
 signal:
   api_url: http://signal-api:8080
   # Dedicated sender phone number in E.164 format (e.g., "+15550001111").
   sender_number: ""
+  # Trigger mode (also editable in Preferences -> Notifications):
+  # fallback | critical_only | all | off
+  # mode: fallback
 
 # --- Optional SMS / Texting Gateway ---
 sms:

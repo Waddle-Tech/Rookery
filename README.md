@@ -23,16 +23,17 @@
 ## Features
 
 - **Unified alert feed** with real-time Server-Sent Events (SSE), severity filters, full-text search, deduplication (`×2`, `×3`), and active-only default view (resolved alerts move out of your main feed).
-- **One-tap triage** — mark alerts as **Seen** (eye icon), **Resolve** (leaves the alert in place, moves it off Active), or **Ignore** (permanently mutes matching future webhooks; undo anytime under **Preferences → Ignored alerts**).
-- **Native Web Push (VAPID)** — installable on iOS, Android, and desktop as a Progressive Web App with instant background push notifications and a clean monochrome status-bar badge.
-- **Channel folders & collapsible sidebar** — group related channels into folders, filter alerts by folder, and scroll channels independently while keeping the version badge and **Sign out** always visible.
+- **One-tap triage** — mark alerts as **Seen** (eye icon), **Resolve** (leaves the alert in place, moves it off Active), **Never text** (adds a channel-scoped SMS suppression rule), or **Ignore** (permanently mutes matching future webhooks; undo anytime under **Preferences → Ignored**).
+- **Native Web Push (VAPID)** — installable on iOS, Android, and desktop as a Progressive Web App. Tapping a push notification always opens Rookery on the matching channel (`/?channel=<slug>`) rather than jumping straight to an external service link.
+- **Channel folders & unified Preferences** — create standalone folders, manage channels and edit per-channel `Push`/`SMS`/`Signal` toggles right in the channel header bar, set minimum severity (`Info+` / `Warn+` / `Crit`), configure **Quiet Hours** (with critical override), and **Mute** channels for `1h`, `8h`, or a **custom duration** (`min` / `hr`).
+- **3-layer delivery & Routing Rules** — manage gateway connections in **Admin → Delivery**, global trigger modes in **Preferences → Notifications**, channel defaults in **Preferences → Channels**, and per-alert exceptions in **Preferences → Rules** (with inline editing).
+- **Configuration mode (dry-run)** — flip any webhook source between **Live** and **Configuration mode** in **Admin → Webhook sources** to hold outbound Push/SMS/Signal and tune rules safely using clickable `Push`, `SMS`, and `Signal` chips in a slim top banner on each alert card.
+- **14 webhook adapters & drop-ins** — Uptime Kuma, Prometheus Alertmanager, Grafana Unified Alerting, Trivy CVE scans, TrueNAS SCALE/CORE, Sonarr/Radarr/Prowlarr, Frigate NVR, Gitea, DIUN, Proxmox VE/PBS, CrowdSec, **Discord webhook URL drop-in**, **Gotify `/message` drop-in**, and Generic / ntfy-style `POST` — with per-source **Auto-resolve** toggle, inline editing, and **Bearer token rotation**.
+- **Pluggable SMS / Texting & optional Signal delivery** — supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS API plus optional `signal-cli-rest-api`. All secrets stay strictly in `.env` / `config.yaml` (never stored in SQLite).
+- **Secret-free `config.yaml` with `${VAR}` interpolation** — keep all configuration tidy in `./data/config.yaml` while keeping secrets exclusively in `.env`.
+- **Upgrade-safe Branding** — change the app name, tagline, logo, and theme colors from **Admin → Branding**. Dynamic `/manifest.webmanifest` and `./data/icons/` survive every container upgrade.
+- **Passkeys & browser-configurable OIDC SSO** — native WebAuthn passkeys (Face ID, Touch ID, Android biometrics, YubiKey) plus OpenID Connect SSO with PKCE (`S256`) managed right in **Admin → Security**.
 - **About & update checks** — clicking the version badge above **Sign out** (or in the mobile header) jumps straight to **Admin → About** with runtime status, manual update checks, and redacted diagnostics copy.
-- **Multi-user & per-channel controls** — assign channels per user, set minimum severity (`Info+` / `Warn+` / `Crit`), configure **Quiet Hours** (with critical override), and **Mute** channels for `1h`, `8h`, or a **custom duration** (`min` / `hr`).
-- **Pluggable SMS / Texting** — supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS API with customizable message and payload templates. All SMS secrets stay strictly in `config.yaml` / `.env` (never stored in SQLite).
-- **Optional Signal backup** — sidecar profile using `signal-cli-rest-api` for free secondary delivery when push isn't delivered or on critical alerts.
-- **Built-in Branding customization** — change the app name, tagline, logo, and theme colors from **Admin → Branding** without rebuilding the image.
-- **Passkeys & OIDC SSO** — native WebAuthn passkey sign-in (Face ID, Touch ID, Android biometrics, YubiKey) plus OpenID Connect SSO with PKCE (`S256`) for Authentik, Pocket ID, Authelia, Keycloak, and more.
-- **Ready-made webhook adapters** — Uptime Kuma (auto-resolve), Prometheus Alertmanager, DIUN, Proxmox VE / PBS, Gitea, and Generic / ntfy-style `POST`.
 
 ---
 
@@ -294,8 +295,43 @@ Open your Rookery HTTPS URL (or `http://localhost:8000`), go to **Preferences �
 ## Connecting Webhook Sources
 
 1. Go to **Admin → Webhook sources**.
-2. Create a source (e.g., `Uptime Kuma`, `Proxmox`, `Home Assistant`) and choose its adapter and default channel.
-3. Copy the generated Bearer token (`rk_...` / `wta_...`) — it is shown once and stored hashed.
+2. Create a source, choose its **adapter** and default **channel**, and optionally toggle **Auto-resolve alerts when recovery is received** (shown for adapters that support recovery events).
+3. Copy the generated URL & Bearer token (shown once and stored hashed).
+4. Manage existing sources anytime with **Live / Configuration mode**, inline **Edit** (name, adapter, channel, auto-resolve without revoking the token), **Rotate bearer token**, and **Delete**.
+
+### Supported Adapters & Drop-In Endpoints
+
+| Adapter | Endpoint | Auth | Auto-resolve |
+| --- | --- | --- | --- |
+| **Generic / ntfy-style** | `POST /api/v1/notify/{channel}` or `/ntfy/{channel}` | `Authorization: Bearer` / `Basic` / `?token=` | Manual (`status: "resolved"` + `key`) |
+| **Discord (drop-in URL)** | `POST /api/v1/hooks/discord/{token}` | Token in URL path (no headers) | Yes (green embed or `UP`/`RESOLVED`/`OK`) |
+| **Gotify (drop-in)** | `POST /message?token={token}` | `?token=` or `X-Gotify-Key` | No |
+| **Uptime Kuma** | `POST /api/v1/hooks/uptime-kuma` | `Authorization: Bearer` | Yes (monitor ID) |
+| **Prometheus Alertmanager** | `POST /api/v1/hooks/alertmanager` | `Authorization: Bearer` | Yes (fingerprint) |
+| **Grafana Unified Alerting** | `POST /api/v1/hooks/grafana` | `Authorization: Bearer` | Yes (fingerprint) |
+| **Trivy (CVE scans)** | `POST /api/v1/hooks/trivy` | `Authorization: Bearer` | Yes (clean re-scan clears image) |
+| **Proxmox VE / PBS** | `POST /api/v1/hooks/proxmox` | `Authorization: Bearer` | Yes (job prefix match) |
+| **TrueNAS SCALE / CORE** | `POST /api/v1/hooks/truenas` | `Authorization: Bearer` | Yes (`dismissed: true`) |
+| **Sonarr / Radarr / Prowlarr** | `POST /api/v1/hooks/arr` | `Authorization: Bearer` | Yes (`HealthRestored`) |
+| **Frigate NVR** | `POST /api/v1/hooks/frigate` | `Authorization: Bearer` | Yes (`end` event) |
+| **Gitea** | `POST /api/v1/hooks/gitea` | `Authorization: Bearer` | Yes (`closed` issue / `closed` or `merged` PR) |
+| **DIUN** | `POST /api/v1/hooks/diun` | `Authorization: Bearer` | No |
+| **CrowdSec** | `POST /api/v1/hooks/crowdsec` | `Authorization: Bearer` | No |
+
+### Discord Webhook Drop-In (No Custom Headers)
+For apps that only support pasting a single Discord Webhook URL:
+- Create a source in **Admin → Webhook sources** with adapter **Discord webhook (drop-in URL)**.
+- Paste the generated URL directly: `https://alerts.yourdomain.com/api/v1/hooks/discord/YOUR_SOURCE_TOKEN`
+- Red embeds map to `critical`, amber/orange/yellow to `warn`, and green embeds (or `UP:`/`RESOLVED:`/`OK:`) resolve prior alerts with the same subject.
+
+### Gotify Drop-In
+- Create a source with adapter **Gotify `/message` (drop-in)**.
+- Point Gotify clients at `https://alerts.yourdomain.com` with token `YOUR_SOURCE_TOKEN` (or POST directly to `/message?token=YOUR_SOURCE_TOKEN` or send `X-Gotify-Key: YOUR_SOURCE_TOKEN`).
+- Priority `≥ 8` maps to `critical`, `4–7` to `warn`, and `< 4` to `info`.
+
+### Grafana, Trivy, TrueNAS, Arr, CrowdSec & Frigate
+- Point each app's webhook notification at `https://alerts.yourdomain.com/api/v1/hooks/<adapter>` with header `Authorization: Bearer YOUR_SOURCE_TOKEN`.
+- **Trivy** scans automatically flag any `CRITICAL` CVE as `critical` (listing the top 5 CVE IDs and package names) and `HIGH`-only scans as `warn`.
 
 ### Generic / `curl` / ntfy-style
 
@@ -357,13 +393,34 @@ rest_command:
 
 ---
 
+## Delivery Order, Configuration Mode & Routing Rules
+
+Rookery evaluates delivery in **3 clear layers**:
+
+1. **Preferences → Notifications** *(global trigger modes)*
+   - Set **Signal** and **SMS** modes: `If Push fails (0 devices)` · `Critical alerts` · `All firing alerts` · `Off`.
+   - Manage registered Web Push devices, your Signal recipient number, and **Quiet Hours**.
+   - Gateway URLs, credentials, sender numbers, and templates live strictly in **Admin → Delivery**.
+2. **Preferences → Channels** *(per-channel defaults)*
+   - Each channel shows quiet, read-only `Push`, `SMS`, and `Signal` badges with instant hover tooltips explaining the active global mode.
+   - Click **Edit** on a channel to toggle `Push`, `SMS`, and `Signal` directly in the top bar (and click **Save** right next to the pencil).
+3. **Preferences → Rules** *(per-alert exceptions)*
+   - Override severity (`Info` / `Warn` / `Critical`), `Push`, `SMS`, or `Signal` (`Channel default` / `Always` / `Off`) for alerts matching specific text.
+   - Rules are created here or automatically whenever you toggle a chip on an alert card in **Configuration mode** (or tap **Never text**).
+   - Rules can be edited inline anytime without deleting and recreating them.
+
+### Configuration Mode (Dry-Run)
+Flip any webhook source to **Configuration mode** in **Admin → Webhook sources** while dialing in new alerts. Outbound **Push**, **SMS**, and **Signal** sends are held, and each alert card shows a slim top bar with persistent ON/OFF toggle chips (`Push`, `SMS`, `Signal`) so you can tune rules before switching back to **Live**.
+
+---
+
 ## Configuring SMS / Texting
 
 Rookery supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS gateway.
 
 **Security design:** All SMS secrets (`twilio_token`, `client_secret`, `api_token`, `basic_pass`) are read strictly from `./data/config.yaml` or environment variables and are **never stored in SQLite**. The Admin UI displays read-only status badges showing whether each secret is configured.
 
-### Delivery Modes (`sms.mode` / `SMS_MODE` or **Admin → Delivery**)
+### Delivery Modes (`sms.mode` / `SMS_MODE` or **Preferences → Notifications**)
 | Mode | Behavior |
 |---|---|
 | `critical_only` | Texts you for `critical` alerts (recommended default) |
@@ -520,23 +577,23 @@ Brand-new VoIP sender numbers can occasionally trigger a temporary Signal rate l
 
 ### Passkeys (WebAuthn / FIDO2)
 Works out of the box on HTTPS (or `http://localhost:8000`) — no extra `.env` configuration required.
-1. Sign in to Rookery and open **Preferences → Passkeys**.
+1. Sign in to Rookery and open **Admin → Security**.
 2. Enter a label (e.g., `iPhone`, `Pixel`, `YubiKey`) and tap **Add passkey**.
 3. Next time you sign in, tap **Sign in with Passkey** on the login screen.
 
 ### OIDC Single Sign-On
-Supports any standards-compliant OpenID Connect provider (Authentik, Pocket ID, Authelia, Keycloak, Google, etc.) using Authorization Code Flow + **PKCE (`S256`)**. `client_secret` is read strictly from `./data/config.yaml` or environment variables and never stored in SQLite.
+Supports any standards-compliant OpenID Connect provider (Authentik, Pocket ID, Authelia, Keycloak, Google, etc.) using Authorization Code Flow + **PKCE (`S256`)**. `client_secret` is read strictly from `.env` (referenced via `${OIDC_CLIENT_SECRET}` in `config.yaml`) and is never stored in SQLite.
 
 1. In your identity provider, create an OIDC application with:
    - **Redirect / Callback URI:** `https://alerts.yourdomain.com/api/v1/auth/oidc/callback`
    - **Scopes:** `openid email profile` *(add `groups` if using `admin_group`)*
-2. Add the `oidc` section to `./data/config.yaml` (equivalent `OIDC_*` env vars also work) and restart (`docker compose restart rookery`):
+2. Set `OIDC_CLIENT_SECRET` in `.env` and configure the rest either right in the browser under **Admin → Security** (with a live status pill and copyable Callback URI) or in `./data/config.yaml`:
    ```yaml
    oidc:
      enabled: true
      issuer_url: https://auth.yourdomain.com/application/o/rookery/
      client_id: your-client-id
-     client_secret: your-client-secret
+     client_secret: "${OIDC_CLIENT_SECRET}"
      scopes: openid email profile
      display_name: Authentik
      # Optional: auto-create member accounts on first SSO login

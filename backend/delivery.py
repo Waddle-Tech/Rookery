@@ -479,24 +479,13 @@ async def dispatch_alert_notifications(
     # 1. Real-time SSE update for open PWAs
     await sse_hub.broadcast("alert", alert, allowed_user_ids=allowed_uids)
 
-    # 2. Concurrent Web Push (VAPID)
-    push_payload = {
-        "id": alert["id"],
-        "title": alert["title"],
-        "body": alert["message"][:240] or f"#{channel['name']}",
-        "severity": severity,
-        "status": alert["status"],
-        "channel_slug": channel["slug"],
-        "channel_name": channel["name"],
-        "url": f"/?channel={channel['slug']}",
-        "tag": alert.get("external_key") or f"rookery-alert-{alert['id']}",
-    }
-    sent, _ = await send_webpush_to_subscriptions(target_push_subs, push_payload)
-
     msg_tpl = settings.get("message_template") or DEFAULT_MESSAGE_TEMPLATE
     rule = match_alert_rule(channel["id"], alert["title"], alert["message"])
+    push_action = (rule or {}).get("push_action") or "default"
     sig_action = (rule or {}).get("signal_action") or "default"
     sms_action = (rule or {}).get("sms_action") or "default"
+
+    should_send_push = bool(target_push_subs) and not is_resolved and push_action != "suppress"
 
     # Compute Signal decision
     signal_enabled = settings.get("signal_enabled", "false").lower() == "true"
@@ -511,7 +500,7 @@ async def dispatch_alert_notifications(
             should_send_signal = (
                 mode == "all"
                 or (mode == "critical_only" and severity == "critical")
-                or (mode == "fallback" and sent == 0 and bool(channel.get("signal_fallback", 0)))
+                or (mode == "fallback" and not should_send_push and bool(channel.get("signal_fallback", 0)))
             )
 
     # Compute SMS decision
@@ -529,12 +518,14 @@ async def dispatch_alert_notifications(
             should_send_sms = (
                 sms_mode == "all"
                 or (sms_mode == "critical_only" and severity == "critical")
-                or (sms_mode == "fallback" and sent == 0)
+                or (sms_mode == "fallback" and not should_send_push)
             )
 
-    # Maintenance (dry-run) mode: record what would have been sent, hold SMS & Signal
+    # Configuration mode: record what would have been sent, hold Push, SMS & Signal
     if maintenance and not is_resolved:
         would: list[str] = []
+        if should_send_push:
+            would.append("Push")
         if should_send_sms:
             would.append("SMS")
         if should_send_signal:
@@ -547,7 +538,30 @@ async def dispatch_alert_notifications(
         await sse_hub.broadcast("alert_update", alert, allowed_user_ids=allowed_uids)
         return
 
-    # 3. Optional Signal backup
+    # 2. Concurrent Web Push (VAPID)
+    sent = 0
+    if should_send_push:
+        push_payload = {
+            "id": alert["id"],
+            "title": alert["title"],
+            "body": alert["message"][:240] or f"#{channel['name']}",
+            "severity": severity,
+            "status": alert["status"],
+            "channel_slug": channel["slug"],
+            "channel_name": channel["name"],
+            "url": f"/?channel={channel['slug']}",
+            "tag": alert.get("external_key") or f"rookery-alert-{alert['id']}",
+        }
+        sent, _ = await send_webpush_to_subscriptions(target_push_subs, push_payload)
+
+    # Re-evaluate fallback transports if Push failed to deliver to any device
+    if sent == 0 and should_send_push and not is_resolved:
+        if signal_enabled and signal_recipients and sig_action == "default" and settings.get("signal_mode", "fallback") == "fallback" and bool(channel.get("signal_fallback", 0)):
+            should_send_signal = True
+        if sms_enabled and sms_to and sms_mode == "fallback" and sms_action == "default" and ch_sms_on and notify_uids:
+            should_send_sms = True
+
+    # 3. Optional Signal delivery
     if should_send_signal:
         sig_msg = format_alert_message(msg_tpl, alert, channel, max_msg=600)
         ok, info = await send_signal_message(
@@ -557,7 +571,7 @@ async def dispatch_alert_notifications(
             sig_msg,
         )
         if not ok:
-            logger.warning("Signal backup send failed: %s", info)
+            logger.warning("Signal send failed: %s", info)
 
     # 4. Optional SMS gateway
     if should_send_sms:

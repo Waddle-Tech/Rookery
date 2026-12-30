@@ -136,7 +136,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-APP_VERSION = "1.1.9"
+APP_VERSION = "1.2.0"
 REPO_URL = "https://github.com/Waddle-Tech/Rookery"
 CHANGELOG_URL = "https://github.com/Waddle-Tech/Rookery/blob/main/CHANGELOG.md"
 _UPDATE_CACHE_TTL_SEC = 6 * 3600
@@ -271,18 +271,31 @@ class AlertRuleCreateBody(BaseModel):
     channel_id: int | None = None
     match_text: str = Field(min_length=1, max_length=120)
     override_severity: str = ""
+    push_action: str = "default"
     sms_action: str = "default"
     signal_action: str = "default"
 
 
+class RuleToggleBody(BaseModel):
+    channel_id: int
+    match_text: str = Field(min_length=1, max_length=120)
+    transport: str
+    enabled: bool
+
+
 class SourceUpdateBody(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    adapter: str | None = None
+    default_channel_id: int | None = None
     maintenance_mode: bool | None = None
+    auto_resolve: bool | None = None
 
 
 class SourceCreateBody(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     adapter: str = "generic"
     default_channel_id: int | None = None
+    auto_resolve: bool = True
 
 
 class SettingsUpdateBody(BaseModel):
@@ -398,6 +411,8 @@ def _build_about_payload(refresh: bool = False) -> dict[str, Any]:
             "push": True,
             "sms": bool(sms_ok),
             "signal": bool(signal_ok),
+            "signal_mode": settings.get("signal_mode", "fallback"),
+            "sms_mode": settings.get("sms_mode", "critical_only"),
         },
         "auth": {
             "passkeys": True,
@@ -1070,6 +1085,8 @@ def create_alert_rule(body: AlertRuleCreateBody, user: dict[str, Any] = Depends(
         raise HTTPException(status_code=400, detail="match_text cannot be empty")
     if body.override_severity not in {"", "info", "warn", "critical"}:
         raise HTTPException(status_code=400, detail="Invalid override_severity")
+    if body.push_action not in {"default", "force", "suppress"}:
+        raise HTTPException(status_code=400, detail="Invalid push_action")
     if body.sms_action not in {"default", "force", "suppress"}:
         raise HTTPException(status_code=400, detail="Invalid sms_action")
     if body.signal_action not in {"default", "force", "suppress"}:
@@ -1078,10 +1095,10 @@ def create_alert_rule(body: AlertRuleCreateBody, user: dict[str, Any] = Depends(
         try:
             cur = conn.execute(
                 """
-                INSERT INTO alert_rules (channel_id, match_text, override_severity, sms_action, signal_action, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO alert_rules (channel_id, match_text, override_severity, push_action, sms_action, signal_action, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (body.channel_id, match_text, body.override_severity, body.sms_action, body.signal_action, utc_now_iso()),
+                (body.channel_id, match_text, body.override_severity, body.push_action, body.sms_action, body.signal_action, utc_now_iso()),
             )
         except sqlite3.IntegrityError:
             raise HTTPException(status_code=400, detail="Invalid channel_id")
@@ -1094,6 +1111,105 @@ def create_alert_rule(body: AlertRuleCreateBody, user: dict[str, Any] = Depends(
             WHERE r.id = ?
             """,
             (cur.lastrowid,),
+        ).fetchone()
+        return {"rule": dict(row)}
+
+
+@app.post("/api/v1/rules/toggle")
+def toggle_alert_rule(body: RuleToggleBody, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    col_map = {"push": "push_action", "sms": "sms_action", "signal": "signal_action"}
+    col = col_map.get(body.transport.lower())
+    if not col:
+        raise HTTPException(status_code=400, detail="transport must be push, sms, or signal")
+    match_text = body.match_text.strip()[:120]
+    if not match_text:
+        raise HTTPException(status_code=400, detail="match_text cannot be empty")
+    action_val = "force" if body.enabled else "suppress"
+    with db_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM alert_rules WHERE channel_id = ? AND LOWER(match_text) = LOWER(?) ORDER BY id DESC LIMIT 1",
+            (body.channel_id, match_text),
+        ).fetchone()
+        if existing:
+            conn.execute(f"UPDATE alert_rules SET {col} = ? WHERE id = ?", (action_val, existing["id"]))
+            rid = existing["id"]
+        else:
+            vals = {"push_action": "default", "sms_action": "default", "signal_action": "default"}
+            vals[col] = action_val
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO alert_rules (channel_id, match_text, override_severity, push_action, sms_action, signal_action, created_at)
+                    VALUES (?, ?, '', ?, ?, ?, ?)
+                    """,
+                    (body.channel_id, match_text, vals["push_action"], vals["sms_action"], vals["signal_action"], utc_now_iso()),
+                )
+            except sqlite3.IntegrityError:
+                raise HTTPException(status_code=400, detail="Invalid channel_id")
+            rid = cur.lastrowid
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT r.*, c.name AS channel_name, c.color AS channel_color
+            FROM alert_rules r
+            LEFT JOIN channels c ON c.id = r.channel_id
+            WHERE r.id = ?
+            """,
+            (rid,),
+        ).fetchone()
+        return {"rule": dict(row)}
+
+
+@app.put("/api/v1/rules/{rule_id}")
+def update_alert_rule(
+    rule_id: int,
+    body: AlertRuleCreateBody,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    match_text = body.match_text.strip()[:120]
+    if not match_text:
+        raise HTTPException(status_code=400, detail="match_text cannot be empty")
+    if body.override_severity not in {"", "info", "warn", "critical"}:
+        raise HTTPException(status_code=400, detail="Invalid override_severity")
+    if body.push_action not in {"default", "force", "suppress"}:
+        raise HTTPException(status_code=400, detail="Invalid push_action")
+    if body.sms_action not in {"default", "force", "suppress"}:
+        raise HTTPException(status_code=400, detail="Invalid sms_action")
+    if body.signal_action not in {"default", "force", "suppress"}:
+        raise HTTPException(status_code=400, detail="Invalid signal_action")
+    with db_conn() as conn:
+        existing = conn.execute("SELECT id FROM alert_rules WHERE id = ?", (rule_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Rule not found")
+        try:
+            conn.execute(
+                """
+                UPDATE alert_rules
+                SET channel_id = ?, match_text = ?, override_severity = ?,
+                    push_action = ?, sms_action = ?, signal_action = ?
+                WHERE id = ?
+                """,
+                (
+                    body.channel_id,
+                    match_text,
+                    body.override_severity,
+                    body.push_action,
+                    body.sms_action,
+                    body.signal_action,
+                    rule_id,
+                ),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=400, detail="Invalid channel_id")
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT r.*, c.name AS channel_name, c.color AS channel_color
+            FROM alert_rules r
+            LEFT JOIN channels c ON c.id = r.channel_id
+            WHERE r.id = ?
+            """,
+            (rule_id,),
         ).fetchone()
         return {"rule": dict(row)}
 
@@ -1256,8 +1372,13 @@ async def test_push(user: dict[str, Any] = Depends(get_current_user)) -> dict[st
 
 # --- Inbound Webhook Intake (Source Bearer Token) ---
 
-async def _process_intake(request: Request, adapter_name: str, forced_channel: str | None = None) -> dict[str, Any]:
-    source = authenticate_source(request)
+async def _process_intake(
+    request: Request,
+    adapter_name: str,
+    forced_channel: str | None = None,
+    token_override: str | None = None,
+) -> dict[str, Any]:
+    source = authenticate_source(request, token_override=token_override)
     body_bytes = await request.body()
     headers = dict(request.headers)
 
@@ -1270,6 +1391,7 @@ async def _process_intake(request: Request, adapter_name: str, forced_channel: s
 
     parser = ADAPTERS.get(adapter_name, ADAPTERS["generic"])
     inputs = parser(body_bytes, headers, default_channel)
+    allow_auto_resolve = bool(source.get("auto_resolve", 1))
     created: list[dict[str, Any]] = []
     ignored = 0
     for item in inputs:
@@ -1282,10 +1404,10 @@ async def _process_intake(request: Request, adapter_name: str, forced_channel: s
             title=item.title,
             message=item.message,
             severity=item.severity,
-            status=item.status,
+            status=item.status if allow_auto_resolve else "firing",
             source_id=source["id"],
             source_name=source["name"],
-            external_key=item.external_key,
+            external_key=item.external_key if allow_auto_resolve else None,
             url=item.url,
             tags=item.tags,
         )
@@ -1303,6 +1425,16 @@ async def _process_intake(request: Request, adapter_name: str, forced_channel: s
 @app.post("/ntfy/{channel_slug}")
 async def notify_channel(channel_slug: str, request: Request) -> dict[str, Any]:
     return await _process_intake(request, "generic", forced_channel=channel_slug.strip().lower())
+
+
+@app.post("/message")
+async def gotify_message(request: Request) -> dict[str, Any]:
+    return await _process_intake(request, "gotify")
+
+
+@app.post("/api/v1/hooks/discord/{token}")
+async def hook_discord_dropin(token: str, request: Request) -> dict[str, Any]:
+    return await _process_intake(request, "discord", token_override=token)
 
 
 @app.post("/api/v1/hooks/{adapter}")
@@ -1571,13 +1703,13 @@ def admin_list_sources(admin: dict[str, Any] = Depends(require_admin)) -> dict[s
         rows = conn.execute(
             """
             SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
-                   s.enabled, s.maintenance_mode, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+                   s.enabled, s.maintenance_mode, s.auto_resolve, s.last_used_at, s.created_at, c.slug AS default_channel_slug
             FROM sources s
             LEFT JOIN channels c ON c.id = s.default_channel_id
             ORDER BY s.id DESC
             """
         ).fetchall()
-        return {"sources": [{**dict(r), "enabled": bool(r["enabled"]), "maintenance_mode": bool(r["maintenance_mode"])} for r in rows]}
+        return {"sources": [{**dict(r), "enabled": bool(r["enabled"]), "maintenance_mode": bool(r["maintenance_mode"]), "auto_resolve": bool(r["auto_resolve"])} for r in rows]}
 
 
 @app.post("/api/v1/admin/sources")
@@ -1590,10 +1722,10 @@ def admin_create_source(body: SourceCreateBody, admin: dict[str, Any] = Depends(
         try:
             cur = conn.execute(
                 """
-                INSERT INTO sources (name, adapter, default_channel_id, token_hash, token_prefix, enabled, created_at)
-                VALUES (?, ?, ?, ?, ?, 1, ?)
+                INSERT INTO sources (name, adapter, default_channel_id, token_hash, token_prefix, enabled, auto_resolve, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
                 """,
-                (body.name.strip(), adapter, body.default_channel_id, token_hash, token_prefix, utc_now_iso()),
+                (body.name.strip(), adapter, body.default_channel_id, token_hash, token_prefix, 1 if body.auto_resolve else 0, utc_now_iso()),
             )
         except sqlite3.IntegrityError:
             raise HTTPException(status_code=400, detail="Invalid default_channel_id")
@@ -1601,14 +1733,14 @@ def admin_create_source(body: SourceCreateBody, admin: dict[str, Any] = Depends(
         row = conn.execute(
             """
             SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
-                   s.enabled, s.maintenance_mode, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+                   s.enabled, s.maintenance_mode, s.auto_resolve, s.last_used_at, s.created_at, c.slug AS default_channel_slug
             FROM sources s
             LEFT JOIN channels c ON c.id = s.default_channel_id
             WHERE s.id = ?
             """,
             (cur.lastrowid,),
         ).fetchone()
-        return {"source": {**dict(row), "enabled": bool(row["enabled"]), "maintenance_mode": bool(row["maintenance_mode"])}, "token": raw_token}
+        return {"source": {**dict(row), "enabled": bool(row["enabled"]), "maintenance_mode": bool(row["maintenance_mode"]), "auto_resolve": bool(row["auto_resolve"])}, "token": raw_token}
 
 
 @app.put("/api/v1/admin/sources/{source_id}")
@@ -1617,27 +1749,80 @@ def admin_update_source(
     body: SourceUpdateBody,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
+    updates: list[str] = []
+    params: list[Any] = []
+    if body.name is not None:
+        nm = body.name.strip()[:80]
+        if not nm:
+            raise HTTPException(status_code=400, detail="Source name cannot be empty")
+        updates.append("name = ?")
+        params.append(nm)
+    if body.adapter is not None:
+        ad = body.adapter.strip().lower()
+        if ad not in ADAPTERS:
+            raise HTTPException(status_code=400, detail="Unknown adapter")
+        updates.append("adapter = ?")
+        params.append(ad)
+    if body.default_channel_id is not None:
+        updates.append("default_channel_id = ?")
+        params.append(body.default_channel_id)
+    if body.maintenance_mode is not None:
+        updates.append("maintenance_mode = ?")
+        params.append(1 if body.maintenance_mode else 0)
+    if body.auto_resolve is not None:
+        updates.append("auto_resolve = ?")
+        params.append(1 if body.auto_resolve else 0)
+
     with db_conn() as conn:
         row = conn.execute("SELECT id FROM sources WHERE id = ?", (source_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Source not found")
-        if body.maintenance_mode is not None:
-            conn.execute(
-                "UPDATE sources SET maintenance_mode = ? WHERE id = ?",
-                (1 if body.maintenance_mode else 0, source_id),
-            )
+        if updates:
+            params.append(source_id)
+            try:
+                conn.execute(f"UPDATE sources SET {', '.join(updates)} WHERE id = ?", params)
+            except sqlite3.IntegrityError:
+                raise HTTPException(status_code=400, detail="Invalid default_channel_id")
             conn.commit()
         updated = conn.execute(
             """
             SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
-                   s.enabled, s.maintenance_mode, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+                   s.enabled, s.maintenance_mode, s.auto_resolve, s.last_used_at, s.created_at, c.slug AS default_channel_slug
             FROM sources s
             LEFT JOIN channels c ON c.id = s.default_channel_id
             WHERE s.id = ?
             """,
             (source_id,),
         ).fetchone()
-        return {"source": {**dict(updated), "enabled": bool(updated["enabled"]), "maintenance_mode": bool(updated["maintenance_mode"])}}
+        return {"source": {**dict(updated), "enabled": bool(updated["enabled"]), "maintenance_mode": bool(updated["maintenance_mode"]), "auto_resolve": bool(updated["auto_resolve"])}}
+
+
+@app.post("/api/v1/admin/sources/{source_id}/rotate")
+def admin_rotate_source_token(
+    source_id: int,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    raw_token, token_hash, token_prefix = generate_source_token()
+    with db_conn() as conn:
+        row = conn.execute("SELECT id FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Source not found")
+        conn.execute(
+            "UPDATE sources SET token_hash = ?, token_prefix = ? WHERE id = ?",
+            (token_hash, token_prefix, source_id),
+        )
+        conn.commit()
+        updated = conn.execute(
+            """
+            SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
+                   s.enabled, s.maintenance_mode, s.auto_resolve, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+            FROM sources s
+            LEFT JOIN channels c ON c.id = s.default_channel_id
+            WHERE s.id = ?
+            """,
+            (source_id,),
+        ).fetchone()
+        return {"source": {**dict(updated), "enabled": bool(updated["enabled"]), "maintenance_mode": bool(updated["maintenance_mode"]), "auto_resolve": bool(updated["auto_resolve"])}, "token": raw_token}
 
 
 @app.delete("/api/v1/admin/sources/{source_id}")
@@ -1686,8 +1871,8 @@ def admin_get_settings(admin: dict[str, Any] = Depends(require_admin)) -> dict[s
 @app.put("/api/v1/admin/settings")
 def admin_update_settings(body: SettingsUpdateBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     data = body.model_dump(exclude_none=True)
-    if "signal_mode" in data and data["signal_mode"] not in {"fallback", "critical_only", "all"}:
-        raise HTTPException(status_code=400, detail="signal_mode must be fallback, critical_only, or all")
+    if "signal_mode" in data and data["signal_mode"] not in {"off", "fallback", "critical_only", "all"}:
+        raise HTTPException(status_code=400, detail="signal_mode must be off, fallback, critical_only, or all")
     if "sms_mode" in data and data["sms_mode"] not in {"off", "fallback", "critical_only", "all"}:
         raise HTTPException(status_code=400, detail="sms_mode must be off, fallback, critical_only, or all")
     if "sms_provider" in data and data["sms_provider"] not in {"generic", "twilio"}:

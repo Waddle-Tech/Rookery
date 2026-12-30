@@ -20,6 +20,7 @@ interface Props {
   user: User;
   channels: Channel[];
   alerts: AlertItem[];
+  delivery?: { push: boolean; sms: boolean; signal: boolean };
   selectedChannel: string;
   onSelectChannel: (slug: string) => void;
   severityFilter: string;
@@ -33,6 +34,7 @@ interface Props {
   onIgnore: (id: number) => void;
   onSuppressSms: (alert: AlertItem) => void;
   onSuppressSignal: (alert: AlertItem) => void;
+  onToggleTransport: (alert: AlertItem, transport: 'push' | 'sms' | 'signal', enabled: boolean) => void;
   onDelete: (id: number) => void;
   onSendTest: () => void;
   liveConnected: boolean;
@@ -60,6 +62,7 @@ export const FeedView: React.FC<Props> = ({
   user,
   channels,
   alerts,
+  delivery = { push: true, sms: false, signal: false },
   selectedChannel,
   onSelectChannel,
   severityFilter,
@@ -72,13 +75,14 @@ export const FeedView: React.FC<Props> = ({
   onResolve,
   onIgnore,
   onSuppressSms,
-  onSuppressSignal,
+  onSuppressSignal: _onSuppressSignal,
+  onToggleTransport,
   onDelete,
   onSendTest,
   liveConnected,
 }) => {
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [suppressed, setSuppressed] = useState<Record<string, boolean>>({});
+  const [chipState, setChipState] = useState<Record<string, boolean>>({});
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
   const activeChannelObj = channels.find((c) => c.slug === selectedChannel);
   const activeFolder = selectedChannel.startsWith('folder:') ? selectedChannel.slice('folder:'.length) : null;
@@ -236,53 +240,70 @@ export const FeedView: React.FC<Props> = ({
             return (
               <article
                 key={alert.id}
-                className={`relative overflow-hidden bg-[#111114] border border-white/[0.08] rounded-xl transition-colors duration-150 ${
+                className={`relative bg-[#111114] border border-white/[0.08] rounded-xl transition-colors duration-150 ${
                   isResolved ? 'opacity-65' : 'hover:border-white/[0.14]'
                 }`}
               >
-                <div className={`absolute left-0 top-0 bottom-0 w-0.5 ${isResolved ? 'bg-[#4CC38A]' : st.bar}`} />
+                <div className={`absolute left-0 top-0 bottom-0 w-0.5 rounded-l-xl ${isResolved ? 'bg-[#4CC38A]' : st.bar}`} />
                 {alert.would_notify && alert.would_notify.startsWith('maintenance:') && (() => {
                   const targets = alert.would_notify
                     .slice('maintenance:'.length)
                     .split(',')
                     .map((s) => s.trim())
                     .filter((s) => s && s !== 'none');
-                  const showSms = targets.includes('SMS') && !suppressed[`${alert.id}:sms`];
-                  const showSig = targets.includes('Signal') && !suppressed[`${alert.id}:signal`];
+                  const pushKey = `${alert.id}:push`;
+                  const smsKey = `${alert.id}:sms`;
+                  const sigKey = `${alert.id}:signal`;
+                  const pushOn = pushKey in chipState ? chipState[pushKey] : targets.includes('Push');
+                  const smsOn = smsKey in chipState ? chipState[smsKey] : targets.includes('SMS');
+                  const sigOn = sigKey in chipState ? chipState[sigKey] : targets.includes('Signal');
+                  const hasSms = delivery.sms || targets.includes('SMS');
+                  const hasSig = delivery.signal || targets.includes('Signal');
+                  const chipCls = (on: boolean) =>
+                    on
+                      ? 'bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00]/25'
+                      : 'bg-white/[0.04] text-[#71717A] hover:text-[#A1A1A6] line-through';
+                  const toggleChip = (kind: 'push' | 'sms' | 'signal', cur: boolean) => {
+                    const next = !cur;
+                    setChipState((prev) => ({ ...prev, [`${alert.id}:${kind}`]: next }));
+                    onToggleTransport(alert, kind, next);
+                  };
                   return (
-                    <div className="h-7 px-4 pl-5 flex items-center justify-between gap-2 bg-[#141418] border-b border-white/[0.06] text-xs">
+                    <div className="h-7 px-4 pl-5 flex items-center justify-between gap-2 bg-[#141418] border-b border-white/[0.06] rounded-t-xl text-xs">
                       <span className="inline-flex items-center gap-1.5 text-[#A1A1A6] font-medium truncate">
                         <Wrench className="w-3 h-3 text-[#FF6B00] shrink-0" strokeWidth={1.6} />
                         <span className="truncate">Configuration mode</span>
                       </span>
                       <span className="flex items-center gap-1.5 shrink-0 font-mono">
-                        <span className="inline-flex items-center gap-1 text-[#A1A1A6]">
+                        <button
+                          type="button"
+                          onClick={() => toggleChip('push', pushOn)}
+                          data-tip={pushOn ? 'Mute Push for this alert' : 'Enable Push for this alert'}
+                          data-tip-align="right"
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors duration-150 cursor-pointer ${chipCls(pushOn)}`}
+                        >
                           <Bell className="w-3 h-3 shrink-0" strokeWidth={1.6} />
                           Push
-                        </span>
-                        {showSms && (
+                        </button>
+                        {hasSms && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setSuppressed((prev) => ({ ...prev, [`${alert.id}:sms`]: true }));
-                              onSuppressSms(alert);
-                            }}
-                            title="Click to disable SMS for this alert"
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00]/25 transition-colors duration-150 cursor-pointer"
+                            onClick={() => toggleChip('sms', smsOn)}
+                            data-tip={smsOn ? 'Mute SMS for this alert' : 'Enable SMS for this alert'}
+                            data-tip-align="right"
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors duration-150 cursor-pointer ${chipCls(smsOn)}`}
                           >
                             <MessageSquare className="w-3 h-3 shrink-0" strokeWidth={1.6} />
                             SMS
                           </button>
                         )}
-                        {showSig && (
+                        {hasSig && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setSuppressed((prev) => ({ ...prev, [`${alert.id}:signal`]: true }));
-                              onSuppressSignal(alert);
-                            }}
-                            title="Click to disable Signal for this alert"
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00]/25 transition-colors duration-150 cursor-pointer"
+                            onClick={() => toggleChip('signal', sigOn)}
+                            data-tip={sigOn ? 'Mute Signal for this alert' : 'Enable Signal for this alert'}
+                            data-tip-align="right"
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors duration-150 cursor-pointer ${chipCls(sigOn)}`}
                           >
                             <Send className="w-3 h-3 shrink-0" strokeWidth={1.6} />
                             Signal
@@ -363,7 +384,8 @@ export const FeedView: React.FC<Props> = ({
                       {alert.status === 'firing' && (
                         <button
                           onClick={() => onAck(alert.id)}
-                          title="Mark as seen"
+                          data-tip="Mark as seen"
+                          data-tip-align="right"
                           aria-label="Mark as seen"
                           className="h-7 w-7 inline-flex items-center justify-center rounded-md bg-[#FF6B00]/15 text-[#FF6B00] hover:bg-[#FF6B00]/25 transition-colors duration-150 cursor-pointer"
                         >
@@ -382,7 +404,8 @@ export const FeedView: React.FC<Props> = ({
                       {alert.status !== 'resolved' && (
                         <button
                           onClick={() => onSuppressSms(alert)}
-                          title="Never text for this alert"
+                          data-tip="Never text for this alert"
+                          data-tip-align="right"
                           aria-label="Never text for this alert"
                           className="h-7 w-7 inline-flex items-center justify-center rounded-md bg-[#18181C] text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.1] transition-colors duration-150 cursor-pointer"
                         >
@@ -392,7 +415,8 @@ export const FeedView: React.FC<Props> = ({
                       {alert.status !== 'resolved' && (
                         <button
                           onClick={() => onIgnore(alert.id)}
-                          title="Ignore and mute future matches"
+                          data-tip="Ignore and mute future matches"
+                          data-tip-align="right"
                           className="h-7 inline-flex items-center gap-1 text-xs px-2.5 rounded-md bg-[#18181C] text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.1] transition-colors duration-150 cursor-pointer"
                         >
                           <BellOff className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -402,7 +426,8 @@ export const FeedView: React.FC<Props> = ({
                       {user.role === 'admin' && (
                         <button
                           onClick={() => onDelete(alert.id)}
-                          title="Delete alert"
+                          data-tip="Delete alert"
+                          data-tip-align="right"
                           aria-label="Delete alert"
                           className="h-7 w-7 inline-flex items-center justify-center rounded-md text-[#71717A] hover:text-[#E5484D] hover:bg-[#E5484D]/10 transition-colors duration-150 cursor-pointer"
                         >

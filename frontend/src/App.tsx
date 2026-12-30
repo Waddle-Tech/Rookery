@@ -137,12 +137,16 @@ export default function App() {
     loadAlerts().catch(() => undefined);
   }, [user, loadChannels, loadAlerts]);
 
-  useEffect(() => {
-    if (!user) return;
+  const loadAbout = useCallback(() => {
     api<AboutInfo>('/api/v1/about')
       .then(setAbout)
       .catch(() => undefined);
-  }, [user?.id]);
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    loadAbout();
+  }, [user?.id, loadAbout]);
 
   const toggleFolder = (folderName: string) => {
     setCollapsedFolders((prev) => {
@@ -218,6 +222,28 @@ export default function App() {
       notify('Signal suppressed for matching alerts');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to add Signal rule', true);
+    }
+  };
+
+  const handleToggleTransport = async (
+    alert: AlertItem,
+    transport: 'push' | 'sms' | 'signal',
+    enabled: boolean
+  ) => {
+    try {
+      await api('/api/v1/rules/toggle', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel_id: alert.channel_id,
+          match_text: alert.title,
+          transport,
+          enabled,
+        }),
+      });
+      const label = transport === 'sms' ? 'SMS' : transport === 'signal' ? 'Signal' : 'Push';
+      notify(`${label} ${enabled ? 'enabled' : 'muted'} for matching alerts`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update rule', true);
     }
   };
 
@@ -526,6 +552,7 @@ export default function App() {
             user={user}
             channels={channels}
             alerts={alerts}
+            delivery={about?.delivery || { push: true, sms: false, signal: false }}
             selectedChannel={selectedChannel}
             onSelectChannel={setSelectedChannel}
             severityFilter={severityFilter}
@@ -539,6 +566,7 @@ export default function App() {
             onIgnore={handleIgnore}
             onSuppressSms={handleSuppressSms}
             onSuppressSignal={handleSuppressSignal}
+            onToggleTransport={handleToggleTransport}
             onDelete={handleDelete}
             onSendTest={handleTestAlert}
             liveConnected={liveConnected}
@@ -551,6 +579,11 @@ export default function App() {
             delivery={about?.delivery || { push: true, sms: false, signal: false }}
             onUserUpdated={setUser}
             onRefreshChannels={loadChannels}
+            onRefreshDelivery={loadAbout}
+            onOpenAdminDelivery={() => {
+              setAdminTabRequest((r) => ({ tab: 'signal', seq: r.seq + 1 }));
+              setView('admin');
+            }}
             notify={notify}
           />
         )}
@@ -560,6 +593,7 @@ export default function App() {
             tabRequest={adminTabRequest}
             onTabChange={setActiveAdminTab}
             onBrandUpdated={loadBrand}
+            onDeliveryUpdated={loadAbout}
             notify={notify}
           />
         )}

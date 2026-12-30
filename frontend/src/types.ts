@@ -80,6 +80,7 @@ export interface SourceItem {
   token_prefix: string;
   enabled: boolean;
   maintenance_mode?: boolean;
+  auto_resolve?: boolean;
   last_used_at: string | null;
   created_at: string;
 }
@@ -168,6 +169,7 @@ export interface AlertRule {
   channel_color: string | null;
   match_text: string;
   override_severity: '' | 'info' | 'warn' | 'critical';
+  push_action?: 'default' | 'force' | 'suppress';
   sms_action: 'default' | 'force' | 'suppress';
   signal_action: 'default' | 'force' | 'suppress';
   created_at: string;
@@ -188,6 +190,8 @@ export interface AboutInfo {
     push: boolean;
     sms: boolean;
     signal: boolean;
+    signal_mode?: string;
+    sms_mode?: string;
   };
   auth: {
     passkeys: boolean;

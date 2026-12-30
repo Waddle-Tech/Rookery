@@ -165,6 +165,7 @@ def init_db() -> str | None:
                 token_prefix TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 maintenance_mode INTEGER NOT NULL DEFAULT 0,
+                auto_resolve INTEGER NOT NULL DEFAULT 1,
                 last_used_at TEXT,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (default_channel_id) REFERENCES channels(id) ON DELETE SET NULL
@@ -233,6 +234,7 @@ def init_db() -> str | None:
                 channel_id INTEGER,
                 match_text TEXT NOT NULL,
                 override_severity TEXT NOT NULL DEFAULT '',
+                push_action TEXT NOT NULL DEFAULT 'default',
                 sms_action TEXT NOT NULL DEFAULT 'default',
                 signal_action TEXT NOT NULL DEFAULT 'default',
                 created_at TEXT NOT NULL,
@@ -271,9 +273,14 @@ def init_db() -> str | None:
         src_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)").fetchall()}
         if "maintenance_mode" not in src_cols:
             conn.execute("ALTER TABLE sources ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0")
+        if "auto_resolve" not in src_cols:
+            conn.execute("ALTER TABLE sources ADD COLUMN auto_resolve INTEGER NOT NULL DEFAULT 1")
         al_cols = {r["name"] for r in conn.execute("PRAGMA table_info(alerts)").fetchall()}
         if "would_notify" not in al_cols:
             conn.execute("ALTER TABLE alerts ADD COLUMN would_notify TEXT NOT NULL DEFAULT ''")
+        ar_cols = {r["name"] for r in conn.execute("PRAGMA table_info(alert_rules)").fetchall()}
+        if "push_action" not in ar_cols:
+            conn.execute("ALTER TABLE alert_rules ADD COLUMN push_action TEXT NOT NULL DEFAULT 'default'")
         now = utc_now_iso()
         conn.execute(
             "INSERT OR IGNORE INTO folders (name, created_at) SELECT DISTINCT folder, ? FROM channels WHERE folder != ''",

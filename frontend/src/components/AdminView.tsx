@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { prepareCreationOptions, serializeCreationCredential } from '../webauthn';
 import type { AdminAboutInfo, BrandConfig, Channel, PasskeyItem, SourceItem, SystemSettings, User } from '../types';
-import { Copy, KeyRound, Plus, RefreshCw, Trash2, Upload, Wrench } from 'lucide-react';
+import { Copy, KeyRound, Pencil, Plus, RefreshCw, Trash2, Upload, Wrench } from 'lucide-react';
 
 type AdminTab = 'sources' | 'users' | 'signal' | 'branding' | 'security' | 'about';
 
@@ -11,19 +11,31 @@ interface Props {
   tabRequest?: { tab: AdminTab; seq: number };
   onTabChange?: (tab: AdminTab) => void;
   onBrandUpdated: () => void;
+  onDeliveryUpdated?: () => void;
   notify: (msg: string, isError?: boolean) => void;
 }
 
 const ADAPTER_OPTIONS = [
-  { value: 'uptime-kuma', label: 'Uptime Kuma (auto-resolve)' },
-  { value: 'alertmanager', label: 'Prometheus Alertmanager' },
-  { value: 'diun', label: 'DIUN (image updates)' },
-  { value: 'proxmox', label: 'Proxmox VE / PBS' },
-  { value: 'gitea', label: 'Gitea webhooks' },
-  { value: 'generic', label: 'Generic / ntfy-style' },
+  { value: 'uptime-kuma', label: 'Uptime Kuma', autoResolve: true },
+  { value: 'alertmanager', label: 'Prometheus Alertmanager', autoResolve: true },
+  { value: 'grafana', label: 'Grafana Unified Alerting', autoResolve: true },
+  { value: 'trivy', label: 'Trivy CVE scans', autoResolve: true },
+  { value: 'diun', label: 'DIUN (image updates)', autoResolve: false },
+  { value: 'proxmox', label: 'Proxmox VE / PBS', autoResolve: true },
+  { value: 'truenas', label: 'TrueNAS SCALE / CORE', autoResolve: true },
+  { value: 'arr', label: 'Sonarr / Radarr / Prowlarr', autoResolve: true },
+  { value: 'crowdsec', label: 'CrowdSec', autoResolve: false },
+  { value: 'frigate', label: 'Frigate NVR', autoResolve: true },
+  { value: 'gitea', label: 'Gitea webhooks', autoResolve: true },
+  { value: 'discord', label: 'Discord webhook (drop-in URL)', autoResolve: true },
+  { value: 'gotify', label: 'Gotify /message (drop-in)', autoResolve: false },
+  { value: 'generic', label: 'Generic / ntfy-style', autoResolve: false },
 ];
 
-export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onBrandUpdated, notify }) => {
+const adapterSupportsAutoResolve = (val: string) =>
+  Boolean(ADAPTER_OPTIONS.find((o) => o.value === val)?.autoResolve);
+
+export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onBrandUpdated, onDeliveryUpdated, notify }) => {
   const [tab, setTab] = useState<AdminTab>(tabRequest?.tab || 'sources');
   const [about, setAbout] = useState<AdminAboutInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -62,7 +74,13 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
   const [srcName, setSrcName] = useState('');
   const [srcAdapter, setSrcAdapter] = useState('uptime-kuma');
   const [srcChId, setSrcChId] = useState<string>('');
+  const [srcAutoResolve, setSrcAutoResolve] = useState(true);
   const [createdToken, setCreatedToken] = useState<{ name: string; token: string; adapter: string; chSlug: string } | null>(null);
+  const [editSrcId, setEditSrcId] = useState<number | null>(null);
+  const [editSrcName, setEditSrcName] = useState('');
+  const [editSrcAdapter, setEditSrcAdapter] = useState('generic');
+  const [editSrcChId, setEditSrcChId] = useState<string>('');
+  const [editSrcAutoResolve, setEditSrcAutoResolve] = useState(true);
 
   const [uName, setUName] = useState('');
   const [uDisplay, setUDisplay] = useState('');
@@ -218,6 +236,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
           name: srcName,
           adapter: srcAdapter,
           default_channel_id: srcChId ? Number(srcChId) : null,
+          auto_resolve: srcAutoResolve,
         }),
       });
       setCreatedToken({
@@ -250,6 +269,58 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
       notify(s.maintenance_mode ? `${s.name} set to Live` : `${s.name} set to Configuration mode`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to update source', true);
+    }
+  };
+
+  const startEditSource = (s: SourceItem) => {
+    if (editSrcId === s.id) {
+      setEditSrcId(null);
+      return;
+    }
+    setEditSrcId(s.id);
+    setEditSrcName(s.name);
+    setEditSrcAdapter(s.adapter);
+    setEditSrcChId(s.default_channel_id ? String(s.default_channel_id) : '');
+    setEditSrcAutoResolve(s.auto_resolve ?? true);
+  };
+
+  const saveEditSource = async (id: number) => {
+    try {
+      await api(`/api/v1/admin/sources/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editSrcName.trim(),
+          adapter: editSrcAdapter,
+          default_channel_id: editSrcChId ? Number(editSrcChId) : null,
+          auto_resolve: editSrcAutoResolve,
+        }),
+      });
+      setEditSrcId(null);
+      await loadAll();
+      notify('Webhook source updated');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update source', true);
+    }
+  };
+
+  const rotateSourceToken = async (s: SourceItem) => {
+    if (!window.confirm(`Rotate bearer token for "${s.name}"? The existing token will stop working immediately.`)) {
+      return;
+    }
+    try {
+      const res = await api<{ source: SourceItem; token: string }>(`/api/v1/admin/sources/${s.id}/rotate`, {
+        method: 'POST',
+      });
+      setCreatedToken({
+        name: res.source.name,
+        token: res.token,
+        adapter: res.source.adapter,
+        chSlug: res.source.default_channel_slug || 'general',
+      });
+      await loadAll();
+      notify(`Bearer token rotated for ${s.name}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to rotate token', true);
     }
   };
 
@@ -307,6 +378,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
       });
       setSettings(res.settings);
       onBrandUpdated();
+      onDeliveryUpdated?.();
       notify('Settings saved');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to save settings', true);
@@ -463,13 +535,28 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 ))}
               </select>
             </div>
-            <button
-              type="submit"
-              className="h-9 inline-flex items-center gap-1.5 bg-[#FF6B00] hover:bg-[#e55f00] text-black text-[13px] font-medium px-4 rounded-lg transition-colors duration-150 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" strokeWidth={1.5} />
-              Create token
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {adapterSupportsAutoResolve(srcAdapter) ? (
+                <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={srcAutoResolve}
+                    onChange={(e) => setSrcAutoResolve(e.target.checked)}
+                    className="accent-[#FF6B00]"
+                  />
+                  Auto-resolve alerts when recovery is received
+                </label>
+              ) : (
+                <span />
+              )}
+              <button
+                type="submit"
+                className="h-9 inline-flex items-center gap-1.5 bg-[#FF6B00] hover:bg-[#e55f00] text-black text-[13px] font-medium px-4 rounded-lg transition-colors duration-150 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" strokeWidth={1.5} />
+                Create token
+              </button>
+            </div>
           </form>
 
           {createdToken && (
@@ -486,16 +573,24 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
               <div className="text-xs text-[#71717A] pt-1">Endpoint</div>
               <div className="flex items-center gap-2 bg-black border border-white/[0.08] rounded-lg px-3 py-2 font-mono text-xs break-all">
                 <span className="flex-1 text-[#EDEDED]">
-                  {createdToken.adapter === 'generic'
-                    ? `${origin}/api/v1/notify/${createdToken.chSlug}`
-                    : `${origin}/api/v1/hooks/${createdToken.adapter}`}
+                  {createdToken.adapter === 'discord'
+                    ? `${origin}/api/v1/hooks/discord/${createdToken.token}`
+                    : createdToken.adapter === 'gotify'
+                      ? `${origin}/message?token=${createdToken.token}`
+                      : createdToken.adapter === 'generic'
+                        ? `${origin}/api/v1/notify/${createdToken.chSlug}`
+                        : `${origin}/api/v1/hooks/${createdToken.adapter}`}
                 </span>
                 <button
                   onClick={() =>
                     copy(
-                      createdToken.adapter === 'generic'
-                        ? `${origin}/api/v1/notify/${createdToken.chSlug}`
-                        : `${origin}/api/v1/hooks/${createdToken.adapter}`
+                      createdToken.adapter === 'discord'
+                        ? `${origin}/api/v1/hooks/discord/${createdToken.token}`
+                        : createdToken.adapter === 'gotify'
+                          ? `${origin}/message?token=${createdToken.token}`
+                          : createdToken.adapter === 'generic'
+                            ? `${origin}/api/v1/notify/${createdToken.chSlug}`
+                            : `${origin}/api/v1/hooks/${createdToken.adapter}`
                     )
                   }
                   className="text-[#71717A] hover:text-[#EDEDED] cursor-pointer"
@@ -510,52 +605,148 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
             <div className="rounded-lg border border-[#FF6B00]/25 bg-[#FF6B00]/[0.07] px-3.5 py-2.5 text-xs text-[#D4D4D8] leading-relaxed">
               When running in <strong className="text-[#FF6B00]">Configuration mode</strong>, SMS and Signal messages are held — each alert card only shows what it would have sent so you can dial in rules safely before switching back to <strong className="text-[#EDEDED]">Live</strong>.
             </div>
-            {sources.map((s) => (
-              <div key={s.id} className="flex items-center justify-between gap-3 bg-[#111114] border border-white/[0.08] rounded-xl px-4 py-3 text-[13px]">
-                <div className="min-w-0">
-                  <div className="font-medium text-[#EDEDED]">{s.name}</div>
-                  <div className="font-mono text-xs text-[#71717A] mt-0.5">
-                    {s.adapter} · {s.default_channel_slug || 'general'} · {s.token_prefix}
-                    {s.last_used_at ? ` · used ${new Date(s.last_used_at).toLocaleString()}` : ''}
+            {sources.map((s) => {
+              const isEditing = editSrcId === s.id;
+              return (
+                <div key={s.id} className="bg-[#111114] border border-white/[0.08] rounded-xl px-4 py-3 text-[13px] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-medium text-[#EDEDED]">{s.name}</div>
+                      <div className="font-mono text-xs text-[#71717A] mt-0.5">
+                        {s.adapter} · {s.default_channel_slug || 'general'} · {s.token_prefix}
+                        {adapterSupportsAutoResolve(s.adapter) && (s.auto_resolve ?? true) ? ' · auto-resolve' : ''}
+                        {s.last_used_at ? ` · used ${new Date(s.last_used_at).toLocaleString()}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => toggleSourceMaintenance(s)}
+                        data-tip={
+                          s.maintenance_mode
+                            ? 'Switch to Live delivery'
+                            : 'Enable Configuration mode (preview only)'
+                        }
+                        data-tip-align="right"
+                        className={`h-7 inline-flex items-center gap-1.5 text-xs font-medium px-2.5 rounded-md border transition-colors duration-150 cursor-pointer ${
+                          s.maintenance_mode
+                            ? 'bg-[#FF6B00]/15 border-[#FF6B00]/40 text-[#FF6B00]'
+                            : 'bg-[#18181C] border-white/[0.08] text-[#A1A1A6] hover:text-[#EDEDED]'
+                        }`}
+                      >
+                        {s.maintenance_mode ? (
+                          <>
+                            <Wrench className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                            Configuration mode
+                          </>
+                        ) : (
+                          <>
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#30A46C] shrink-0" />
+                            Live
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditSource(s)}
+                        aria-label={`Edit ${s.name}`}
+                        data-tip="Edit webhook source"
+                        data-tip-align="right"
+                        className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+                          isEditing
+                            ? 'bg-[#FF6B00]/15 text-[#FF6B00]'
+                            : 'text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => rotateSourceToken(s)}
+                        aria-label={`Rotate token for ${s.name}`}
+                        data-tip="Rotate bearer token"
+                        data-tip-align="right"
+                        className="h-7 w-7 rounded-md inline-flex items-center justify-center text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.08] transition-colors duration-150 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      </button>
+                      <button
+                        onClick={() => deleteSource(s.id)}
+                        aria-label="Revoke source"
+                        data-tip="Revoke & delete source"
+                        data-tip-align="right"
+                        className="text-[#71717A] hover:text-[#E5484D] p-1 transition-colors duration-150 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                      </button>
+                    </div>
                   </div>
+                  {isEditing && (
+                    <div className="pt-3 border-t border-white/[0.06] space-y-2.5">
+                      <div className="grid sm:grid-cols-3 gap-2.5">
+                        <input
+                          type="text"
+                          value={editSrcName}
+                          onChange={(e) => setEditSrcName(e.target.value)}
+                          placeholder="Source name"
+                          maxLength={80}
+                          className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
+                        />
+                        <select
+                          value={editSrcAdapter}
+                          onChange={(e) => setEditSrcAdapter(e.target.value)}
+                          className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                        >
+                          {ADAPTER_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                        <select
+                          value={editSrcChId}
+                          onChange={(e) => setEditSrcChId(e.target.value)}
+                          className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                        >
+                          {channels.map((c) => (
+                            <option key={c.id} value={c.id}>{c.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {adapterSupportsAutoResolve(editSrcAdapter) ? (
+                          <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editSrcAutoResolve}
+                              onChange={(e) => setEditSrcAutoResolve(e.target.checked)}
+                              className="accent-[#FF6B00]"
+                            />
+                            Auto-resolve alerts when recovery is received
+                          </label>
+                        ) : (
+                          <span />
+                        )}
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditSrcId(null)}
+                            className="h-8 px-3 rounded-lg bg-[#18181C] text-xs text-[#A1A1A6] hover:text-[#EDEDED] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveEditSource(s.id)}
+                            className="h-8 px-3 rounded-lg bg-[#EDEDED] text-black text-xs font-medium cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => toggleSourceMaintenance(s)}
-                    title={
-                      s.maintenance_mode
-                        ? 'Click to resume live SMS & Signal delivery'
-                        : 'Click to enable Configuration mode — holds SMS & Signal and previews what would send'
-                    }
-                    className={`h-7 inline-flex items-center gap-1.5 text-xs font-medium px-2.5 rounded-md border transition-colors duration-150 cursor-pointer ${
-                      s.maintenance_mode
-                        ? 'bg-[#FF6B00]/15 border-[#FF6B00]/40 text-[#FF6B00]'
-                        : 'bg-[#18181C] border-white/[0.08] text-[#A1A1A6] hover:text-[#EDEDED]'
-                    }`}
-                  >
-                    {s.maintenance_mode ? (
-                      <>
-                        <Wrench className="w-3 h-3 shrink-0" strokeWidth={1.5} />
-                        Configuration mode
-                      </>
-                    ) : (
-                      <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#30A46C] shrink-0" />
-                        Live
-                      </>
-                    )}
-                  </button>
-                  <button
-                    onClick={() => deleteSource(s.id)}
-                    aria-label="Revoke source"
-                    className="text-[#71717A] hover:text-[#E5484D] p-1 transition-colors duration-150 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -632,7 +823,12 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
       {/* DELIVERY */}
       {tab === 'signal' && settings && (
         <div className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-5 text-[13px]">
-          <h2 className="text-sm font-medium text-[#EDEDED]">Signal, SMS gateway, and message template</h2>
+          <div>
+            <h2 className="text-sm font-medium text-[#EDEDED]">Signal, SMS gateway, and message template</h2>
+            <p className="text-xs text-[#71717A] mt-1">
+              Gateway connections &amp; credentials only. Trigger modes live in Preferences → Notifications.
+            </p>
+          </div>
 
           {/* Signal */}
           <div className="space-y-3">
@@ -666,18 +862,6 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                   className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
                 />
               </div>
-              <div>
-                <label className="block text-xs text-[#71717A] mb-1">Signal mode</label>
-                <select
-                  value={settings.signal_mode}
-                  onChange={(e) => setSettings({ ...settings, signal_mode: e.target.value })}
-                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
-                >
-                  <option value="fallback">Fallback (when 0 push delivered)</option>
-                  <option value="critical_only">Mirror critical alerts</option>
-                  <option value="all">Mirror all firing alerts</option>
-                </select>
-              </div>
             </div>
           </div>
 
@@ -699,23 +883,10 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 <select
                   value={settings.sms_provider || 'generic'}
                   onChange={(e) => setSettings({ ...settings, sms_provider: e.target.value })}
-                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
                 >
                   <option value="generic">Generic HTTP / OAuth2 (JSON)</option>
                   <option value="twilio">Twilio</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs text-[#71717A] mb-1">SMS mode</label>
-                <select
-                  value={settings.sms_mode || 'critical_only'}
-                  onChange={(e) => setSettings({ ...settings, sms_mode: e.target.value })}
-                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
-                >
-                  <option value="critical_only">Critical alerts only</option>
-                  <option value="fallback">Fallback (when 0 push delivered)</option>
-                  <option value="all">All firing alerts</option>
-                  <option value="off">Off</option>
                 </select>
               </div>
               <div>
@@ -724,7 +895,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                   type="tel"
                   value={settings.sms_from_number || ''}
                   onChange={(e) => setSettings({ ...settings, sms_from_number: e.target.value })}
-                  placeholder="8015550100"
+                  placeholder="5555550100"
                   className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
                 />
               </div>
@@ -734,7 +905,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                   type="tel"
                   value={settings.sms_to_number || ''}
                   onChange={(e) => setSettings({ ...settings, sms_to_number: e.target.value })}
-                  placeholder="8015550199"
+                  placeholder="5555550199"
                   className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 font-mono text-xs text-[#EDEDED] placeholder-[#71717A]"
                 />
               </div>
