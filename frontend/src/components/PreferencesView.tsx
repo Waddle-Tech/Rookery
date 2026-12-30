@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { api, urlBase64ToUint8Array } from '../api';
-import type { Channel, IgnoredRule, PushSubscriptionItem, Severity, User } from '../types';
-import { Smartphone, Trash2 } from 'lucide-react';
+import { prepareCreationOptions, serializeCreationCredential } from '../webauthn';
+import type { Channel, IgnoredRule, PasskeyItem, PushSubscriptionItem, Severity, User } from '../types';
+import { KeyRound, Smartphone, Trash2 } from 'lucide-react';
 
 interface Props {
   user: User;
@@ -35,6 +36,9 @@ export const PreferencesView: React.FC<Props> = ({
 
   const [subs, setSubs] = useState<PushSubscriptionItem[]>([]);
   const [ignoredRules, setIgnoredRules] = useState<IgnoredRule[]>([]);
+  const [passkeys, setPasskeys] = useState<PasskeyItem[]>([]);
+  const [pkLabel, setPkLabel] = useState(defaultDeviceLabel);
+  const [pkBusy, setPkBusy] = useState(false);
   const [deviceLabel, setDeviceLabel] = useState(defaultDeviceLabel);
   const [signalNumber, setSignalNumber] = useState(user.signal_number || '');
   const [quietEnabled, setQuietEnabled] = useState(user.quiet_enabled);
@@ -67,6 +71,60 @@ export const PreferencesView: React.FC<Props> = ({
     }
   };
 
+  const loadPasskeys = async () => {
+    try {
+      const res = await api<{ passkeys: PasskeyItem[] }>('/api/v1/auth/passkeys');
+      setPasskeys(res.passkeys);
+    } catch {
+      // ignore
+    }
+  };
+
+  const registerPasskey = async () => {
+    if (!window.PublicKeyCredential) {
+      notify('Passkeys are not supported in this browser', true);
+      return;
+    }
+    setPkBusy(true);
+    try {
+      const { challenge_id, options } = await api<{ challenge_id: string; options: Record<string, any> }>(
+        '/api/v1/auth/passkeys/register/options',
+        { method: 'POST' }
+      );
+      const cred = (await navigator.credentials.create({
+        publicKey: prepareCreationOptions(options),
+      })) as PublicKeyCredential | null;
+      if (!cred) {
+        notify('Passkey setup cancelled', true);
+        return;
+      }
+      await api('/api/v1/auth/passkeys/register/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          challenge_id,
+          label: pkLabel.trim() || defaultDeviceLabel,
+          credential: serializeCreationCredential(cred),
+        }),
+      });
+      await loadPasskeys();
+      notify('Passkey added');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to add passkey', true);
+    } finally {
+      setPkBusy(false);
+    }
+  };
+
+  const removePasskey = async (id: number) => {
+    try {
+      await api(`/api/v1/auth/passkeys/${id}`, { method: 'DELETE' });
+      await loadPasskeys();
+      notify('Passkey removed');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to remove passkey', true);
+    }
+  };
+
   const removeIgnored = async (id: number) => {
     try {
       await api(`/api/v1/ignored/${id}`, { method: 'DELETE' });
@@ -80,6 +138,7 @@ export const PreferencesView: React.FC<Props> = ({
   useEffect(() => {
     loadSubs();
     loadIgnored();
+    loadPasskeys();
   }, []);
 
   const enablePush = async () => {
@@ -541,6 +600,62 @@ export const PreferencesView: React.FC<Props> = ({
                   className="shrink-0 h-7 text-xs px-2.5 rounded-md bg-[#18181C] text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.1] transition-colors duration-150 cursor-pointer"
                 >
                   Un-ignore
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Passkeys */}
+      <section className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-4">
+        <div>
+          <h2 className="text-sm font-medium text-[#EDEDED]">Passkeys</h2>
+          <p className="text-[13px] text-[#71717A] mt-0.5">
+            Sign in with Face ID, Touch ID, Android biometrics, or a security key
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <input
+            type="text"
+            value={pkLabel}
+            onChange={(e) => setPkLabel(e.target.value)}
+            placeholder="Passkey label"
+            maxLength={80}
+            className="flex-1 min-w-[180px] h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+          />
+          <button
+            type="button"
+            onClick={registerPasskey}
+            disabled={pkBusy}
+            className="h-9 inline-flex items-center gap-1.5 bg-[#18181C] hover:bg-white/[0.08] disabled:opacity-60 border border-white/[0.08] text-[#EDEDED] text-[13px] font-medium px-4 rounded-lg transition-colors duration-150 cursor-pointer"
+          >
+            <KeyRound className="w-4 h-4 text-[#A1A1A6]" strokeWidth={1.5} />
+            {pkBusy ? 'Waiting' : 'Add passkey'}
+          </button>
+        </div>
+        {passkeys.length > 0 && (
+          <div className="divide-y divide-white/[0.06]">
+            {passkeys.map((pk) => (
+              <div key={pk.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <KeyRound className="w-4 h-4 text-[#71717A] shrink-0" strokeWidth={1.5} />
+                  <div className="min-w-0">
+                    <div className="text-[13px] text-[#EDEDED] truncate">{pk.label}</div>
+                    <div className="font-mono text-xs text-[#71717A]">
+                      {pk.last_used_at
+                        ? `Last used ${new Date(pk.last_used_at).toLocaleDateString()}`
+                        : `Added ${new Date(pk.created_at).toLocaleDateString()}`}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removePasskey(pk.id)}
+                  aria-label="Remove passkey"
+                  className="text-[#71717A] hover:text-[#E5484D] p-1 transition-colors duration-150 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                 </button>
               </div>
             ))}

@@ -117,6 +117,19 @@ export interface BrandConfig {
   logo_url: string | null;
 }
 
+export interface AuthProviders {
+  passkey_enabled: boolean;
+  oidc_enabled: boolean;
+  oidc_display_name: string;
+}
+
+export interface PasskeyItem {
+  id: number;
+  label: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
 export interface IgnoredRule {
   id: number;
   channel_id: number;

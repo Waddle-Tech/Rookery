@@ -29,6 +29,7 @@
 - **Pluggable SMS / Texting** — supports **Twilio** and any **Generic HTTP / OAuth2 / Bearer / Basic** JSON SMS API with customizable message and payload templates. All SMS secrets stay strictly in `.env` (never stored in SQLite).
 - **Optional Signal backup** — sidecar profile using `signal-cli-rest-api` for free secondary delivery when push isn't delivered or on critical alerts.
 - **Built-in Branding customization** — change the app name, tagline, logo, and theme colors from **Admin → Branding** without rebuilding the image.
+- **Passkeys & OIDC SSO** — native WebAuthn passkey sign-in (Face ID, Touch ID, Android biometrics, YubiKey) plus OpenID Connect SSO with PKCE (`S256`) for Authentik, Pocket ID, Authelia, Keycloak, and more.
 - **Ready-made webhook adapters** — Uptime Kuma (auto-resolve), Prometheus Alertmanager, DIUN, Proxmox VE / PBS, Gitea, and Generic / ntfy-style `POST`.
 
 ---
@@ -496,6 +497,37 @@ Brand-new VoIP sender numbers can occasionally trigger a temporary Signal rate l
    ```
    *(Expected: `204`.)*
 3. Re-send the test message from **Admin → Delivery**, then reply once from your phone.
+
+---
+
+## Passkeys & OIDC Single Sign-On
+
+### Passkeys (WebAuthn / FIDO2)
+Works out of the box on HTTPS (or `http://localhost:8000`) — no extra `.env` configuration required.
+1. Sign in to Rookery and open **Preferences → Passkeys**.
+2. Enter a label (e.g., `iPhone`, `Pixel`, `YubiKey`) and tap **Add passkey**.
+3. Next time you sign in, tap **Sign in with Passkey** on the login screen.
+
+### OIDC Single Sign-On
+Supports any standards-compliant OpenID Connect provider (Authentik, Pocket ID, Authelia, Keycloak, Google, etc.) using Authorization Code Flow + **PKCE (`S256`)**. `OIDC_CLIENT_SECRET` is read strictly from `.env` and never stored in SQLite.
+
+1. In your identity provider, create an OIDC application with:
+   - **Redirect / Callback URI:** `https://alerts.yourdomain.com/api/v1/auth/oidc/callback`
+   - **Scopes:** `openid email profile` *(add `groups` if using `OIDC_ADMIN_GROUP`)*
+2. Add these values to `.env` and restart (`docker compose up -d rookery`):
+   ```env
+   OIDC_ENABLED=true
+   OIDC_ISSUER_URL=https://auth.yourdomain.com/application/o/rookery/
+   OIDC_CLIENT_ID=your-client-id
+   OIDC_CLIENT_SECRET=your-client-secret
+   OIDC_SCOPES=openid email profile
+   OIDC_DISPLAY_NAME=Authentik
+   # Optional: auto-create member accounts on first SSO login
+   OIDC_AUTO_PROVISION=false
+   # Optional: grant admin role to users in this OIDC group
+   OIDC_ADMIN_GROUP=
+   ```
+3. A **Sign in with Authentik** button appears automatically on the login screen.
 
 ---
 

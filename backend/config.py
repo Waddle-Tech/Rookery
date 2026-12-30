@@ -41,6 +41,16 @@ SMS_MODE = os.getenv("SMS_MODE", "critical_only").strip().lower()
 VAPID_PRIVATE_KEY_ENV = os.getenv("VAPID_PRIVATE_KEY", "").strip()
 VAPID_PUBLIC_KEY_ENV = os.getenv("VAPID_PUBLIC_KEY", "").strip()
 
+OIDC_ENABLED = os.getenv("OIDC_ENABLED", "false").lower() == "true"
+OIDC_ISSUER_URL = os.getenv("OIDC_ISSUER_URL", "").strip().rstrip("/")
+OIDC_CLIENT_ID = os.getenv("OIDC_CLIENT_ID", "").strip()
+OIDC_CLIENT_SECRET = os.getenv("OIDC_CLIENT_SECRET", "").strip()
+OIDC_SCOPES = os.getenv("OIDC_SCOPES", "openid email profile").strip()
+OIDC_DISPLAY_NAME = os.getenv("OIDC_DISPLAY_NAME", "SSO").strip() or "SSO"
+OIDC_AUTO_PROVISION = os.getenv("OIDC_AUTO_PROVISION", "false").lower() == "true"
+OIDC_ADMIN_GROUP = os.getenv("OIDC_ADMIN_GROUP", "").strip()
+OIDC_STATE_COOKIE = "rookery_oidc_state"
+
 
 def ensure_data_dir() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)

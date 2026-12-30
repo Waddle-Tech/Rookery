@@ -4,15 +4,16 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -32,6 +33,10 @@ from config import (
     COOKIE_NAME,
     COOKIE_SECURE,
     DATA_DIR,
+    OIDC_ADMIN_GROUP,
+    OIDC_AUTO_PROVISION,
+    OIDC_DISPLAY_NAME,
+    OIDC_STATE_COOKIE,
     SMS_API_TOKEN,
     SMS_API_URL,
     SMS_BASIC_PASS,
@@ -65,6 +70,15 @@ from delivery import (
     sse_hub,
 )
 from vapid import get_vapid_public_key
+from sso import (
+    build_oidc_authorize_url,
+    create_passkey_login_options,
+    create_passkey_registration_options,
+    exchange_oidc_code,
+    oidc_is_configured,
+    verify_passkey_login,
+    verify_passkey_registration,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("rookery")
@@ -112,7 +126,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Rookery", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Rookery", version="1.1.0", lifespan=lifespan)
 
 
 # --- Pydantic Models ---
@@ -120,6 +134,21 @@ app = FastAPI(title="Rookery", version="1.0.0", lifespan=lifespan)
 class LoginBody(BaseModel):
     username: str
     password: str
+
+
+class PasskeyRegisterVerifyBody(BaseModel):
+    challenge_id: str
+    label: str = Field(default="Passkey", max_length=80)
+    credential: dict[str, Any]
+
+
+class PasskeyLoginOptionsBody(BaseModel):
+    username: str | None = None
+
+
+class PasskeyLoginVerifyBody(BaseModel):
+    challenge_id: str
+    credential: dict[str, Any]
 
 
 class PasswordChangeBody(BaseModel):
@@ -261,7 +290,7 @@ async def _transition_alert(alert_id: int, new_status: str, user: dict[str, Any]
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "service": "rookery", "version": "1.0.0"}
+    return {"status": "ok", "service": "rookery", "version": "1.1.0"}
 
 
 # --- Auth ---
@@ -304,6 +333,252 @@ def logout(response: Response) -> dict[str, str]:
 @app.get("/api/v1/auth/me")
 def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     return {"user": user}
+
+
+def _set_session_cookie(response: Response, user_row: Any) -> None:
+    token = create_session_token(
+        user_row["id"], user_row["username"], user_row["role"], int(user_row["token_version"])
+    )
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        max_age=COOKIE_MAX_AGE,
+        path="/",
+    )
+
+
+@app.get("/api/v1/auth/providers")
+def auth_providers() -> dict[str, Any]:
+    return {
+        "passkey_enabled": True,
+        "oidc_enabled": oidc_is_configured(),
+        "oidc_display_name": OIDC_DISPLAY_NAME,
+    }
+
+
+# --- Passkeys (WebAuthn / FIDO2) ---
+
+@app.get("/api/v1/auth/passkeys")
+def list_passkeys(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, label, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY id DESC",
+            (user["id"],),
+        ).fetchall()
+        return {"passkeys": [dict(r) for r in rows]}
+
+
+@app.delete("/api/v1/auth/passkeys/{passkey_id}")
+def delete_passkey(passkey_id: int, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, str]:
+    with db_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM passkeys WHERE id = ? AND user_id = ?",
+            (passkey_id, user["id"]),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Passkey not found")
+        return {"status": "deleted"}
+
+
+@app.post("/api/v1/auth/passkeys/register/options")
+def passkey_register_options(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT credential_id FROM passkeys WHERE user_id = ?",
+            (user["id"],),
+        ).fetchall()
+        settings = get_settings(conn)
+    rp_name = settings.get("app_name") or "Rookery"
+    cid, options = create_passkey_registration_options(
+        user,
+        [r["credential_id"] for r in rows],
+        rp_name=rp_name,
+    )
+    return {"challenge_id": cid, "options": options}
+
+
+@app.post("/api/v1/auth/passkeys/register/verify")
+def passkey_register_verify(
+    body: PasskeyRegisterVerifyBody,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        cred_id, pub_key, sign_count, transports = verify_passkey_registration(
+            body.challenge_id, int(user["id"]), body.credential
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Passkey registration failed: {exc}")
+    label = (body.label or "Passkey").strip()[:80] or "Passkey"
+    now = utc_now_iso()
+    with db_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO passkeys (user_id, credential_id, public_key, sign_count, label, transports_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user["id"], cred_id, pub_key, sign_count, label, json.dumps(transports), now),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="This passkey is already registered")
+        row = conn.execute(
+            "SELECT id, label, created_at, last_used_at FROM passkeys WHERE id = ?",
+            (cur.lastrowid,),
+        ).fetchone()
+        return {"passkey": dict(row)}
+
+
+@app.post("/api/v1/auth/passkeys/login/options")
+def passkey_login_options(
+    body: PasskeyLoginOptionsBody,
+    request: Request,
+) -> dict[str, Any]:
+    check_login_rate_limit(_client_ip(request))
+    allow_ids: list[str] = []
+    if body.username and body.username.strip():
+        uname = body.username.strip().lower()
+        with db_conn() as conn:
+            u = conn.execute("SELECT id FROM users WHERE username = ?", (uname,)).fetchone()
+            if u:
+                rows = conn.execute(
+                    "SELECT credential_id FROM passkeys WHERE user_id = ?",
+                    (u["id"],),
+                ).fetchall()
+                allow_ids = [r["credential_id"] for r in rows]
+    cid, options = create_passkey_login_options(allow_ids or None)
+    return {"challenge_id": cid, "options": options}
+
+
+@app.post("/api/v1/auth/passkeys/login/verify")
+def passkey_login_verify(
+    body: PasskeyLoginVerifyBody,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    check_login_rate_limit(_client_ip(request))
+    cred_id = str(body.credential.get("id") or body.credential.get("rawId") or "").strip()
+    if not cred_id:
+        raise HTTPException(status_code=400, detail="Missing passkey credential ID")
+    with db_conn() as conn:
+        pk = conn.execute("SELECT * FROM passkeys WHERE credential_id = ?", (cred_id,)).fetchone()
+        if not pk:
+            raise HTTPException(status_code=401, detail="Passkey not recognized")
+        try:
+            new_count = verify_passkey_login(
+                body.challenge_id,
+                body.credential,
+                bytes(pk["public_key"]),
+                int(pk["sign_count"]),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail=f"Passkey verification failed: {exc}")
+        conn.execute(
+            "UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?",
+            (new_count, utc_now_iso(), pk["id"]),
+        )
+        conn.commit()
+        user_row = conn.execute("SELECT * FROM users WHERE id = ?", (pk["user_id"],)).fetchone()
+        if not user_row:
+            raise HTTPException(status_code=401, detail="User not found")
+        _set_session_cookie(response, user_row)
+        return {"user": serialize_user(user_row)}
+
+
+# --- OIDC Single Sign-On ---
+
+@app.get("/api/v1/auth/oidc/login")
+async def oidc_login():
+    if not oidc_is_configured():
+        raise HTTPException(status_code=404, detail="OIDC SSO is not enabled")
+    try:
+        auth_url, state_jwt = await build_oidc_authorize_url()
+    except Exception as exc:
+        logger.warning("OIDC login redirect failed: %s", exc)
+        return RedirectResponse(url=f"/?{urlencode({'auth_error': 'Could not reach SSO provider'})}", status_code=302)
+    resp = RedirectResponse(url=auth_url, status_code=302)
+    resp.set_cookie(
+        key=OIDC_STATE_COOKIE,
+        value=state_jwt,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        max_age=300,
+        path="/api/v1/auth/oidc",
+    )
+    return resp
+
+
+@app.get("/api/v1/auth/oidc/callback")
+async def oidc_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    if not oidc_is_configured():
+        return RedirectResponse(url="/?auth_error=OIDC+is+not+enabled", status_code=302)
+    if error:
+        return RedirectResponse(url=f"/?{urlencode({'auth_error': error[:120]})}", status_code=302)
+    if not code or not state:
+        return RedirectResponse(url="/?auth_error=Missing+OIDC+code+or+state", status_code=302)
+
+    state_cookie = request.cookies.get(OIDC_STATE_COOKIE, "")
+    try:
+        info = await exchange_oidc_code(code, state, state_cookie)
+    except Exception as exc:
+        logger.warning("OIDC callback failed: %s", exc)
+        return RedirectResponse(url=f"/?{urlencode({'auth_error': str(exc)[:120]})}", status_code=302)
+
+    is_admin_group = bool(OIDC_ADMIN_GROUP and OIDC_ADMIN_GROUP in info["groups"])
+    with db_conn() as conn:
+        user_row = conn.execute("SELECT * FROM users WHERE oidc_sub = ?", (info["sub"],)).fetchone()
+        if not user_row:
+            # Link to an existing account matching username (or email)
+            user_row = conn.execute(
+                "SELECT * FROM users WHERE username = ? OR (? != '' AND username = ?)",
+                (info["username"], info["email"], info["email"]),
+            ).fetchone()
+            if user_row:
+                conn.execute("UPDATE users SET oidc_sub = ? WHERE id = ?", (info["sub"], user_row["id"]))
+                conn.commit()
+                user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_row["id"],)).fetchone()
+        if not user_row:
+            if not OIDC_AUTO_PROVISION:
+                return RedirectResponse(
+                    url=f"/?{urlencode({'auth_error': 'No matching account. Ask an admin to create your user.'})}",
+                    status_code=302,
+                )
+            role = "admin" if is_admin_group else "member"
+            # Generate an unusable random password hash for SSO-only accounts
+            cur = conn.execute(
+                """
+                INSERT INTO users (username, display_name, password_hash, role, oidc_sub, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (info["username"], info["display_name"], hash_password(secrets.token_urlsafe(32)), role, info["sub"], utc_now_iso()),
+            )
+            uid = cur.lastrowid
+            for ch in conn.execute("SELECT id FROM channels").fetchall():
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_channels (user_id, channel_id, subscribed, min_severity) VALUES (?, ?, 1, 'info')",
+                    (uid, ch["id"]),
+                )
+            conn.commit()
+            user_row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        elif is_admin_group and user_row["role"] != "admin":
+            conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (user_row["id"],))
+            conn.commit()
+            user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_row["id"],)).fetchone()
+
+    resp = RedirectResponse(url="/", status_code=302)
+    resp.delete_cookie(key=OIDC_STATE_COOKIE, path="/api/v1/auth/oidc")
+    _set_session_cookie(resp, user_row)
+    return resp
 
 
 @app.post("/api/v1/auth/password")

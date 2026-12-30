@@ -39,6 +39,15 @@ services:
       - SMS_FROM_NUMBER=${SMS_FROM_NUMBER:-}
       - SMS_TO_NUMBER=${SMS_TO_NUMBER:-}
       - SMS_MODE=${SMS_MODE:-critical_only}
+      # Optional OIDC Single Sign-On (secrets are read strictly from .env)
+      - OIDC_ENABLED=${OIDC_ENABLED:-false}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_SCOPES=${OIDC_SCOPES:-openid email profile}
+      - OIDC_DISPLAY_NAME=${OIDC_DISPLAY_NAME:-SSO}
+      - OIDC_AUTO_PROVISION=${OIDC_AUTO_PROVISION:-false}
+      - OIDC_ADMIN_GROUP=${OIDC_ADMIN_GROUP:-}
     volumes:
       - ./data:/data
     healthcheck:

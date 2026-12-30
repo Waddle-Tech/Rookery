@@ -203,13 +203,31 @@ def init_db() -> str | None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS passkeys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                credential_id TEXT NOT NULL UNIQUE,
+                public_key BLOB NOT NULL,
+                sign_count INTEGER NOT NULL DEFAULT 0,
+                label TEXT NOT NULL DEFAULT 'Passkey',
+                transports_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                last_used_at TEXT,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id);
             """
         )
 
-        # Safe migration for DBs created before token_version existed
+        # Safe migrations for existing DBs
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
         if "token_version" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+        if "oidc_sub" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN oidc_sub TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oidc_sub ON users(oidc_sub) WHERE oidc_sub IS NOT NULL")
 
         now = utc_now_iso()
         for slug, name, color, desc, sig in DEFAULT_CHANNELS:
