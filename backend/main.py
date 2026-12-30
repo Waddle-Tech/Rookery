@@ -133,7 +133,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 REPO_URL = "https://github.com/Waddle-Tech/Rookery"
 CHANGELOG_URL = "https://github.com/Waddle-Tech/Rookery/blob/main/CHANGELOG.md"
 _UPDATE_CACHE_TTL_SEC = 6 * 3600
@@ -239,6 +239,10 @@ class AdminUserCreateBody(BaseModel):
 
 class AdminUserChannelsBody(BaseModel):
     channel_ids: list[int]
+
+
+class FolderCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
 
 
 class ChannelCreateBody(BaseModel):
@@ -394,7 +398,7 @@ def get_admin_about(
         counts = {
             "users": conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],
             "channels": conn.execute("SELECT COUNT(*) FROM channels").fetchone()[0],
-            "folders": conn.execute("SELECT COUNT(DISTINCT folder) FROM channels WHERE folder != ''").fetchone()[0],
+            "folders": conn.execute("SELECT COUNT(*) FROM folders").fetchone()[0],
             "sources": conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0],
             "alerts": conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0],
             "push_subscriptions": conn.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0],
@@ -1309,6 +1313,51 @@ def admin_delete_user(user_id: int, admin: dict[str, Any] = Depends(require_admi
         return {"status": "deleted"}
 
 
+# --- Admin: Folders ---
+
+@app.get("/api/v1/folders")
+def list_folders(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT f.id, f.name,
+                   (SELECT COUNT(*) FROM channels c WHERE c.folder = f.name) AS channel_count
+            FROM folders f
+            ORDER BY LOWER(f.name) ASC, f.id ASC
+            """
+        ).fetchall()
+        return {"folders": [dict(r) for r in rows]}
+
+
+@app.post("/api/v1/admin/folders")
+def admin_create_folder(body: FolderCreateBody, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    name = body.name.strip()[:40]
+    if not name:
+        raise HTTPException(status_code=400, detail="Folder name cannot be empty")
+    with db_conn() as conn:
+        if conn.execute("SELECT id FROM folders WHERE LOWER(name) = LOWER(?)", (name,)).fetchone():
+            raise HTTPException(status_code=409, detail="Folder already exists")
+        cur = conn.execute(
+            "INSERT INTO folders (name, created_at) VALUES (?, ?)",
+            (name, utc_now_iso()),
+        )
+        fid = cur.lastrowid
+        conn.commit()
+        return {"folder": {"id": fid, "name": name, "channel_count": 0}}
+
+
+@app.delete("/api/v1/admin/folders/{folder_id}")
+def admin_delete_folder(folder_id: int, admin: dict[str, Any] = Depends(require_admin)) -> dict[str, str]:
+    with db_conn() as conn:
+        row = conn.execute("SELECT id, name FROM folders WHERE id = ?", (folder_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Folder not found")
+        conn.execute("UPDATE channels SET folder = '' WHERE folder = ?", (row["name"],))
+        conn.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
+        conn.commit()
+        return {"status": "deleted"}
+
+
 # --- Admin: Channels ---
 
 @app.get("/api/v1/admin/channels")
@@ -1326,6 +1375,10 @@ def admin_create_channel(body: ChannelCreateBody, admin: dict[str, Any] = Depend
     with db_conn() as conn:
         if conn.execute("SELECT id FROM channels WHERE slug = ?", (slug,)).fetchone():
             raise HTTPException(status_code=409, detail="Channel slug already exists")
+        folder_name = body.folder.strip()[:40]
+        now = utc_now_iso()
+        if folder_name:
+            conn.execute("INSERT OR IGNORE INTO folders (name, created_at) VALUES (?, ?)", (folder_name, now))
         cur = conn.execute(
             "INSERT INTO channels (slug, name, color, description, signal_fallback, folder, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
@@ -1334,8 +1387,8 @@ def admin_create_channel(body: ChannelCreateBody, admin: dict[str, Any] = Depend
                 body.color.strip()[:16],
                 body.description.strip()[:200],
                 1 if body.signal_fallback else 0,
-                body.folder.strip()[:40],
-                utc_now_iso(),
+                folder_name,
+                now,
             ),
         )
         cid = cur.lastrowid
@@ -1383,6 +1436,10 @@ def admin_update_channel(
         existing = conn.execute("SELECT id FROM channels WHERE id = ?", (channel_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Channel not found")
+        if body.folder is not None:
+            fname = body.folder.strip()[:40]
+            if fname:
+                conn.execute("INSERT OR IGNORE INTO folders (name, created_at) VALUES (?, ?)", (fname, utc_now_iso()))
         if updates:
             params.append(channel_id)
             conn.execute(f"UPDATE channels SET {', '.join(updates)} WHERE id = ?", params)

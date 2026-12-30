@@ -1,15 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { AdminAboutInfo, BrandConfig, Channel, SourceItem, SystemSettings, User } from '../types';
-import { Copy, Folder, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Copy, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 
-type AdminTab = 'sources' | 'channels' | 'users' | 'signal' | 'branding' | 'about';
+type AdminTab = 'sources' | 'users' | 'signal' | 'branding' | 'about';
 
 interface Props {
   brand: BrandConfig;
-  initialTab?: AdminTab;
+  tabRequest?: { tab: AdminTab; seq: number };
   onBrandUpdated: () => void;
-  onRefreshChannels: () => void;
   notify: (msg: string, isError?: boolean) => void;
 }
 
@@ -22,14 +21,16 @@ const ADAPTER_OPTIONS = [
   { value: 'generic', label: 'Generic / ntfy-style' },
 ];
 
-export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, onRefreshChannels, notify }) => {
-  const [tab, setTab] = useState<AdminTab>(initialTab || 'sources');
+export const AdminView: React.FC<Props> = ({ brand, tabRequest, onBrandUpdated, notify }) => {
+  const [tab, setTab] = useState<AdminTab>(tabRequest?.tab || 'sources');
   const [about, setAbout] = useState<AdminAboutInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   useEffect(() => {
-    if (initialTab) setTab(initialTab);
-  }, [initialTab]);
+    if (tabRequest && tabRequest.seq > 0) {
+      setTab(tabRequest.tab);
+    }
+  }, [tabRequest]);
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -39,20 +40,6 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
   const [srcAdapter, setSrcAdapter] = useState('uptime-kuma');
   const [srcChId, setSrcChId] = useState<string>('');
   const [createdToken, setCreatedToken] = useState<{ name: string; token: string; adapter: string; chSlug: string } | null>(null);
-
-  const [chName, setChName] = useState('');
-  const [chSlug, setChSlug] = useState('');
-  const [chColor, setChColor] = useState('#FF6B00');
-  const [chDesc, setChDesc] = useState('');
-  const [chFolder, setChFolder] = useState('');
-  const [chSig, setChSig] = useState(false);
-
-  const [editChId, setEditChId] = useState<number | null>(null);
-  const [editChName, setEditChName] = useState('');
-  const [editChColor, setEditChColor] = useState('#FF6B00');
-  const [editChDesc, setEditChDesc] = useState('');
-  const [editChFolder, setEditChFolder] = useState('');
-  const [editChSig, setEditChSig] = useState(false);
 
   const [uName, setUName] = useState('');
   const [uDisplay, setUDisplay] = useState('');
@@ -120,10 +107,6 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
     navigator.clipboard.writeText(diag).then(() => notify('Diagnostics copied (no secrets included)'));
   };
 
-  const existingFolders = Array.from(
-    new Set(channels.map((c) => (c.folder || '').trim()).filter(Boolean))
-  ).sort((a, b) => a.localeCompare(b));
-
   const copy = (text: string) => {
     navigator.clipboard.writeText(text).then(() => notify('Copied to clipboard'));
   };
@@ -157,87 +140,6 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
     await api(`/api/v1/admin/sources/${id}`, { method: 'DELETE' });
     await loadAll();
     notify('Source revoked');
-  };
-
-  const createChannel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await api('/api/v1/admin/channels', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: chName,
-          slug: chSlug,
-          color: chColor,
-          description: chDesc,
-          folder: chFolder.trim(),
-          signal_fallback: chSig,
-        }),
-      });
-      setChName('');
-      setChSlug('');
-      setChDesc('');
-      setChFolder('');
-      setChSig(false);
-      await loadAll();
-      onRefreshChannels();
-      notify('Channel created');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to create channel', true);
-    }
-  };
-
-  const toggleChannelSignal = async (ch: Channel) => {
-    await api(`/api/v1/admin/channels/${ch.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ signal_fallback: !ch.signal_fallback }),
-    });
-    await loadAll();
-    onRefreshChannels();
-  };
-
-  const startEditChannel = (ch: Channel) => {
-    if (editChId === ch.id) {
-      setEditChId(null);
-      return;
-    }
-    setEditChId(ch.id);
-    setEditChName(ch.name);
-    setEditChColor(ch.color);
-    setEditChDesc(ch.description);
-    setEditChFolder(ch.folder || '');
-    setEditChSig(ch.signal_fallback);
-  };
-
-  const saveEditChannel = async (id: number) => {
-    try {
-      await api(`/api/v1/admin/channels/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          name: editChName.trim(),
-          color: editChColor,
-          description: editChDesc.trim(),
-          folder: editChFolder.trim(),
-          signal_fallback: editChSig,
-        }),
-      });
-      setEditChId(null);
-      await loadAll();
-      onRefreshChannels();
-      notify('Channel updated');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to update channel', true);
-    }
-  };
-
-  const deleteChannel = async (id: number) => {
-    try {
-      await api(`/api/v1/admin/channels/${id}`, { method: 'DELETE' });
-      await loadAll();
-      onRefreshChannels();
-      notify('Channel deleted');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Delete failed', true);
-    }
   };
 
   const createUser = async (e: React.FormEvent) => {
@@ -387,14 +289,13 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
       <div>
         <h1 className="text-xl font-medium tracking-tight text-[#EDEDED]">Admin</h1>
         <p className="text-[13px] text-[#71717A] mt-0.5">
-          Webhook sources, channels, users, delivery, and branding
+          Webhook sources, users, delivery, branding, and system info
         </p>
       </div>
 
       <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar border-b border-white/[0.08]">
         {[
           { id: 'sources', label: 'Webhook sources' },
-          { id: 'channels', label: 'Channels' },
           { id: 'users', label: 'Users' },
           { id: 'signal', label: 'Delivery' },
           { id: 'branding', label: 'Branding' },
@@ -512,213 +413,6 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
                 </button>
               </div>
             ))}
-          </div>
-        </div>
-      )}
-
-      {/* CHANNELS */}
-      {tab === 'channels' && (
-        <div className="space-y-4">
-          <datalist id="channel-folders">
-            {existingFolders.map((f) => (
-              <option key={f} value={f} />
-            ))}
-          </datalist>
-          <form onSubmit={createChannel} className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
-            <h2 className="text-sm font-medium text-[#EDEDED]">Create channel</h2>
-            <div className="grid sm:grid-cols-5 gap-3">
-              <input
-                type="text"
-                required
-                value={chName}
-                onChange={(e) => {
-                  setChName(e.target.value);
-                  if (!chSlug) setChSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
-                }}
-                placeholder="Name"
-                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]"
-              />
-              <input
-                type="text"
-                required
-                value={chSlug}
-                onChange={(e) => setChSlug(e.target.value.toLowerCase())}
-                placeholder="slug"
-                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] font-mono text-[#EDEDED] placeholder-[#71717A]"
-              />
-              <input
-                type="text"
-                list="channel-folders"
-                value={chFolder}
-                onChange={(e) => setChFolder(e.target.value)}
-                placeholder="Folder (optional)"
-                maxLength={40}
-                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]"
-              />
-              <input
-                type="text"
-                value={chDesc}
-                onChange={(e) => setChDesc(e.target.value)}
-                placeholder="Description"
-                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A]"
-              />
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={chColor}
-                  onChange={(e) => setChColor(e.target.value)}
-                  className="w-9 h-9 bg-black border border-white/[0.08] rounded-lg cursor-pointer"
-                />
-                <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer">
-                  <input type="checkbox" checked={chSig} onChange={(e) => setChSig(e.target.checked)} className="accent-[#FF6B00]" />
-                  Signal backup
-                </label>
-              </div>
-            </div>
-            <button type="submit" className="h-9 inline-flex items-center gap-1.5 bg-[#FF6B00] hover:bg-[#e55f00] text-black text-[13px] font-medium px-4 rounded-lg cursor-pointer">
-              <Plus className="w-4 h-4" strokeWidth={1.5} />
-              Add channel
-            </button>
-          </form>
-
-          <div className="space-y-2.5">
-            {channels.map((ch) => {
-              const isEditing = editChId === ch.id;
-              return (
-                <div
-                  key={ch.id}
-                  className="relative overflow-hidden rounded-xl bg-[#111114] border border-white/[0.08] text-[13px]"
-                >
-                  <div
-                    className="absolute left-0 top-0 bottom-0 w-0.5"
-                    style={{ backgroundColor: isEditing ? editChColor : ch.color }}
-                  />
-
-                  {/* Header strip */}
-                  <div className="flex items-center justify-between gap-3 px-4 pl-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06]">
-                    <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                      <span className="font-medium text-[#EDEDED] truncate">{ch.name}</span>
-                      <span className="font-mono text-xs text-[#71717A] shrink-0">{ch.slug}</span>
-                      {ch.folder && (
-                        <span className="inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#A1A1A6]">
-                          <Folder className="w-3 h-3 text-[#71717A]" strokeWidth={1.5} />
-                          {ch.folder}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => startEditChannel(ch)}
-                        aria-label={`Edit ${ch.name}`}
-                        title="Edit channel"
-                        className={`w-7 h-7 rounded-md inline-flex items-center justify-center transition-colors duration-150 cursor-pointer ${
-                          isEditing
-                            ? 'bg-[#FF6B00]/15 text-[#FF6B00]'
-                            : 'text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.08]'
-                        }`}
-                      >
-                        <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
-                      </button>
-                      {ch.slug !== 'general' && (
-                        <button
-                          type="button"
-                          onClick={() => deleteChannel(ch.id)}
-                          aria-label={`Delete ${ch.name}`}
-                          title="Delete channel"
-                          className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[#71717A] hover:text-[#E5484D] hover:bg-[#E5484D]/10 transition-colors duration-150 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Body */}
-                  <div className="p-3.5 pl-5">
-                    {isEditing ? (
-                      <div className="space-y-3">
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="color"
-                            value={editChColor}
-                            onChange={(e) => setEditChColor(e.target.value)}
-                            className="w-9 h-9 bg-black border border-white/[0.08] rounded-lg cursor-pointer shrink-0 p-0.5"
-                          />
-                          <input
-                            type="text"
-                            value={editChName}
-                            onChange={(e) => setEditChName(e.target.value)}
-                            placeholder="Channel name"
-                            maxLength={40}
-                            className="flex-1 min-w-0 h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
-                          />
-                        </div>
-                        <div className="grid sm:grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            list="channel-folders"
-                            value={editChFolder}
-                            onChange={(e) => setEditChFolder(e.target.value)}
-                            placeholder="Folder (optional)"
-                            maxLength={40}
-                            className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
-                          />
-                          <input
-                            type="text"
-                            value={editChDesc}
-                            onChange={(e) => setEditChDesc(e.target.value)}
-                            placeholder="Description"
-                            maxLength={200}
-                            className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={editChSig}
-                              onChange={(e) => setEditChSig(e.target.checked)}
-                              className="accent-[#FF6B00]"
-                            />
-                            Signal backup
-                          </label>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setEditChId(null)}
-                              className="h-8 px-3 rounded-lg bg-[#18181C] text-xs text-[#A1A1A6] hover:text-[#EDEDED] cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => saveEditChannel(ch.id)}
-                              className="h-8 px-3 rounded-lg bg-[#EDEDED] text-black text-xs font-medium cursor-pointer"
-                            >
-                              Save
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs text-[#71717A] min-w-0">{ch.description || 'No description'}</span>
-                        <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer shrink-0">
-                          <input
-                            type="checkbox"
-                            checked={ch.signal_fallback}
-                            onChange={() => toggleChannelSignal(ch)}
-                            className="accent-[#FF6B00]"
-                          />
-                          Signal backup
-                        </label>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
           </div>
         </div>
       )}
@@ -1252,7 +946,7 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-[#EDEDED]">Rookery</span>
                   <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8]">
-                    v{about?.version || '1.1.3'}
+                    v{about?.version || '1.1.4'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1 text-xs">
@@ -1276,7 +970,7 @@ export const AdminView: React.FC<Props> = ({ brand, initialTab, onBrandUpdated, 
                     </span>
                   ) : (
                     <span className="text-[#A1A1A6]">
-                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.3'}`}
+                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.4'}`}
                     </span>
                   )}
                 </div>

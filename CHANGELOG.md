@@ -3,6 +3,20 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.4] - 2026-12-30
+
+### Added
+- **Standalone Folders:** New `folders` table and APIs (`GET /api/v1/folders`, `POST /api/v1/admin/folders`, `DELETE /api/v1/admin/folders/{id}`) so folders can be created and removed independently of channels (with automatic backfill of existing channel folders).
+- **Integrated dark `FolderSelect` combobox:** Replaced the native browser `<datalist>` dropdown with a matching dark combobox featuring live filtering, clear button, `No folder`, and inline `Create folder "..."`.
+
+### Changed
+- **Tabbed Preferences (`Notifications | Channels | Ignored | Security`):**
+  - Unified all folder creation, channel creation/editing/deletion, and per-channel notification settings (subscribe, severity, mute) inside **Preferences → Channels**.
+  - Moved **Passkeys** and **Change password** into **Preferences → Security**.
+  - Removed the redundant **Channels** tab from **Admin**.
+- **Direct About navigation:** Removed the separate About modal; clicking the version text above **Sign out** (or in the mobile header) jumps directly to **Admin → About**.
+- Bumped application version to `1.1.4` (`/api/health`, FastAPI metadata, and frontend `package.json`).
+
 ## [1.1.3] - 2026-12-30
 
 ### Added

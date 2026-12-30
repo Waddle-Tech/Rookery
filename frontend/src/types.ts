@@ -16,6 +16,12 @@ export interface User {
   push_device_count?: number;
 }
 
+export interface FolderItem {
+  id: number;
+  name: string;
+  channel_count: number;
+}
+
 export interface Channel {
   id: number;
   slug: string;

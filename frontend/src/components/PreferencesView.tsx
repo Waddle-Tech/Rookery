@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { api, urlBase64ToUint8Array } from '../api';
 import { prepareCreationOptions, serializeCreationCredential } from '../webauthn';
-import type { Channel, IgnoredRule, PasskeyItem, PushSubscriptionItem, Severity, User } from '../types';
-import { KeyRound, Smartphone, Trash2 } from 'lucide-react';
+import type { Channel, FolderItem, IgnoredRule, PasskeyItem, PushSubscriptionItem, Severity, User } from '../types';
+import { Folder, KeyRound, Pencil, Plus, Smartphone, Trash2, X } from 'lucide-react';
+import { FolderSelect } from './FolderSelect';
+
+type PrefsTab = 'notifications' | 'channels' | 'ignored' | 'security';
 
 interface Props {
   user: User;
@@ -33,6 +36,24 @@ export const PreferencesView: React.FC<Props> = ({
       : /Android/.test(ua)
         ? 'Android phone'
         : 'Desktop';
+
+  const [tab, setTab] = useState<PrefsTab>('notifications');
+  const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [newFolderName, setNewFolderName] = useState('');
+
+  const [chName, setChName] = useState('');
+  const [chSlug, setChSlug] = useState('');
+  const [chColor, setChColor] = useState('#FF6B00');
+  const [chDesc, setChDesc] = useState('');
+  const [chFolder, setChFolder] = useState('');
+  const [chSig, setChSig] = useState(false);
+
+  const [editChId, setEditChId] = useState<number | null>(null);
+  const [editChName, setEditChName] = useState('');
+  const [editChColor, setEditChColor] = useState('#FF6B00');
+  const [editChDesc, setEditChDesc] = useState('');
+  const [editChFolder, setEditChFolder] = useState('');
+  const [editChSig, setEditChSig] = useState(false);
 
   const [subs, setSubs] = useState<PushSubscriptionItem[]>([]);
   const [ignoredRules, setIgnoredRules] = useState<IgnoredRule[]>([]);
@@ -135,11 +156,119 @@ export const PreferencesView: React.FC<Props> = ({
     }
   };
 
+  const loadFolders = async () => {
+    try {
+      const res = await api<{ folders: FolderItem[] }>('/api/v1/folders');
+      setFolders(res.folders);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     loadSubs();
     loadIgnored();
     loadPasskeys();
+    loadFolders();
   }, []);
+
+  const folderNames = folders.map((f) => f.name);
+
+  const createFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newFolderName.trim();
+    if (!name) return;
+    try {
+      await api('/api/v1/admin/folders', {
+        method: 'POST',
+        body: JSON.stringify({ name }),
+      });
+      setNewFolderName('');
+      await loadFolders();
+      notify('Folder created');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create folder', true);
+    }
+  };
+
+  const deleteFolder = async (id: number) => {
+    try {
+      await api(`/api/v1/admin/folders/${id}`, { method: 'DELETE' });
+      await Promise.all([loadFolders(), onRefreshChannels()]);
+      notify('Folder removed');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to remove folder', true);
+    }
+  };
+
+  const createChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api('/api/v1/admin/channels', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: chName,
+          slug: chSlug,
+          color: chColor,
+          description: chDesc,
+          folder: chFolder.trim(),
+          signal_fallback: chSig,
+        }),
+      });
+      setChName('');
+      setChSlug('');
+      setChDesc('');
+      setChFolder('');
+      setChSig(false);
+      await Promise.all([loadFolders(), onRefreshChannels()]);
+      notify('Channel created');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create channel', true);
+    }
+  };
+
+  const startEditChannel = (ch: Channel) => {
+    if (editChId === ch.id) {
+      setEditChId(null);
+      return;
+    }
+    setEditChId(ch.id);
+    setEditChName(ch.name);
+    setEditChColor(ch.color);
+    setEditChDesc(ch.description);
+    setEditChFolder(ch.folder || '');
+    setEditChSig(ch.signal_fallback);
+  };
+
+  const saveEditChannel = async (id: number) => {
+    try {
+      await api(`/api/v1/admin/channels/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: editChName.trim(),
+          color: editChColor,
+          description: editChDesc.trim(),
+          folder: editChFolder.trim(),
+          signal_fallback: editChSig,
+        }),
+      });
+      setEditChId(null);
+      await Promise.all([loadFolders(), onRefreshChannels()]);
+      notify('Channel updated');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update channel', true);
+    }
+  };
+
+  const deleteChannel = async (id: number) => {
+    try {
+      await api(`/api/v1/admin/channels/${id}`, { method: 'DELETE' });
+      await Promise.all([loadFolders(), onRefreshChannels()]);
+      notify('Channel deleted');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Delete failed', true);
+    }
+  };
 
   const enablePush = async () => {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
@@ -247,14 +376,41 @@ export const PreferencesView: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="space-y-6 max-w-4xl">
       <div>
         <h1 className="text-xl font-medium tracking-tight text-[#EDEDED]">Preferences</h1>
         <p className="text-[13px] text-[#71717A] mt-0.5">
-          Push devices, quiet hours, and per-channel delivery
+          Notifications, channels, folders, ignored alerts, and security
         </p>
       </div>
 
+      <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar border-b border-white/[0.08]">
+        {([
+          { id: 'notifications', label: 'Notifications' },
+          { id: 'channels', label: 'Channels' },
+          { id: 'ignored', label: 'Ignored' },
+          { id: 'security', label: 'Security' },
+        ] as { id: PrefsTab; label: string }[]).map((t) => {
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`shrink-0 text-[13px] font-medium px-3 py-2 border-b-2 transition-colors duration-150 cursor-pointer ${
+                active
+                  ? 'border-[#FF6B00] text-[#EDEDED]'
+                  : 'border-transparent text-[#71717A] hover:text-[#A1A1A6]'
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* NOTIFICATIONS */}
+      {tab === 'notifications' && (
+        <div className="space-y-6 max-w-3xl">
       {/* Web Push */}
       <section className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-4">
         <div className="flex items-start justify-between gap-4">
@@ -405,175 +561,390 @@ export const PreferencesView: React.FC<Props> = ({
           Save preferences
         </button>
       </section>
+        </div>
+      )}
 
-      {/* Channel Subscriptions */}
-      <section className="space-y-3">
-        <h2 className="text-sm font-medium text-[#EDEDED]">Channels</h2>
-        <div className="space-y-2.5">
-          {channels.map((ch) => {
-            const muted = Boolean(ch.muted_until && new Date(ch.muted_until).getTime() > Date.now());
-            const subbed = ch.subscribed ?? true;
-            const curSev = ch.min_severity || 'info';
-            const showCustom = !muted && customMuteId === ch.id;
-            return (
-              <div
-                key={ch.id}
-                className="relative overflow-hidden rounded-xl bg-[#111114] border border-white/[0.08]"
-              >
-                <div
-                  className="absolute left-0 top-0 bottom-0 w-0.5"
-                  style={{ backgroundColor: ch.color }}
-                />
-
-                {/* Header strip */}
-                <div className="flex items-center justify-between gap-3 px-4 pl-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06]">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <span className="text-[13px] font-medium text-[#EDEDED] truncate">{ch.name}</span>
-                    {muted && (
-                      <span className="shrink-0 font-mono text-xs text-[#FF6B00] tabular-nums">
-                        Muted until {new Date(ch.muted_until!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </span>
-                    )}
-                  </div>
+      {/* CHANNELS & FOLDERS */}
+      {tab === 'channels' && (
+        <div className="space-y-5">
+          {user.role === 'admin' && (
+            <>
+              <form onSubmit={createFolder} className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
+                <h2 className="text-sm font-medium text-[#EDEDED]">Folders</h2>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    placeholder="New folder name"
+                    maxLength={40}
+                    className="flex-1 min-w-[180px] h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                  />
                   <button
-                    type="button"
-                    role="switch"
-                    aria-checked={subbed}
-                    aria-label={`Toggle ${ch.name}`}
-                    onClick={() => updateChannel(ch.id, { subscribed: !subbed })}
-                    className={`relative shrink-0 w-9 h-5 rounded-full transition-colors duration-150 cursor-pointer ${
-                      subbed ? 'bg-[var(--wt-accent)]' : 'bg-[#27272A]'
-                    }`}
+                    type="submit"
+                    className="h-9 inline-flex items-center gap-1.5 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#EDEDED] text-[13px] font-medium px-4 rounded-lg cursor-pointer"
                   >
-                    <span
-                      className={`block w-3.5 h-3.5 rounded-full bg-white transition-transform duration-150 ${
-                        subbed ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                      }`}
-                    />
+                    <Plus className="w-4 h-4" strokeWidth={1.5} />
+                    Add folder
                   </button>
                 </div>
+                {folders.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {folders.map((f) => (
+                      <span
+                        key={f.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black border border-white/[0.08] text-xs text-[#D4D4D8]"
+                      >
+                        <Folder className="w-3.5 h-3.5 text-[#71717A]" strokeWidth={1.5} />
+                        <span>{f.name}</span>
+                        <span className="font-mono text-[#71717A] tabular-nums">{f.channel_count}</span>
+                        <button
+                          type="button"
+                          onClick={() => deleteFolder(f.id)}
+                          aria-label={`Delete folder ${f.name}`}
+                          className="text-[#71717A] hover:text-[#E5484D] ml-0.5 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" strokeWidth={1.5} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </form>
 
-                {/* 2x2 controls grid */}
-                <div className="p-3.5 pl-5">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="min-w-0">
-                      <div className="text-xs text-[#71717A] mb-1.5">Severity</div>
-                      <div className="inline-flex flex-wrap p-0.5 rounded-lg bg-black border border-white/[0.08]">
-                        {([
-                          ['info', 'Info+'],
-                          ['warn', 'Warn+'],
-                          ['critical', 'Crit'],
-                        ] as [Severity, string][]).map(([val, label]) => (
+              <form onSubmit={createChannel} className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3 overflow-visible">
+                <h2 className="text-sm font-medium text-[#EDEDED]">Create channel</h2>
+                <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={chName}
+                    onChange={(e) => {
+                      setChName(e.target.value);
+                      if (!chSlug) setChSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
+                    }}
+                    placeholder="Name"
+                    className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={chSlug}
+                    onChange={(e) => setChSlug(e.target.value.toLowerCase())}
+                    placeholder="slug"
+                    className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] font-mono text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                  />
+                  <FolderSelect
+                    value={chFolder}
+                    onChange={setChFolder}
+                    options={folderNames}
+                  />
+                  <input
+                    type="text"
+                    value={chDesc}
+                    onChange={(e) => setChDesc(e.target.value)}
+                    placeholder="Description"
+                    className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="color"
+                      value={chColor}
+                      onChange={(e) => setChColor(e.target.value)}
+                      className="w-9 h-9 bg-black border border-white/[0.08] rounded-lg cursor-pointer p-0.5"
+                    />
+                    <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer">
+                      <input type="checkbox" checked={chSig} onChange={(e) => setChSig(e.target.checked)} className="accent-[#FF6B00]" />
+                      Signal backup
+                    </label>
+                  </div>
+                  <button
+                    type="submit"
+                    className="h-9 inline-flex items-center gap-1.5 bg-[#FF6B00] hover:bg-[#e55f00] text-black text-[13px] font-medium px-4 rounded-lg cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" strokeWidth={1.5} />
+                    Add channel
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
+
+          <div className="space-y-2.5">
+            {channels.map((ch) => {
+              const muted = Boolean(ch.muted_until && new Date(ch.muted_until).getTime() > Date.now());
+              const subbed = ch.subscribed ?? true;
+              const curSev = ch.min_severity || 'info';
+              const showCustom = !muted && customMuteId === ch.id;
+              const isEditing = editChId === ch.id;
+              return (
+                <div
+                  key={ch.id}
+                  className={`relative rounded-xl bg-[#111114] border border-white/[0.08] ${
+                    isEditing ? 'overflow-visible z-20' : 'overflow-hidden'
+                  }`}
+                >
+                  <div
+                    className="absolute left-0 top-0 bottom-0 w-0.5 rounded-l-xl"
+                    style={{ backgroundColor: isEditing ? editChColor : ch.color }}
+                  />
+
+                  {/* Header strip */}
+                  <div className="flex items-center justify-between gap-3 px-4 pl-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06] rounded-t-xl">
+                    <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                      <span className="text-[13px] font-medium text-[#EDEDED] truncate">{ch.name}</span>
+                      <span className="font-mono text-xs text-[#71717A] shrink-0">{ch.slug}</span>
+                      {ch.folder && (
+                        <span className="inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#A1A1A6]">
+                          <Folder className="w-3 h-3 text-[#71717A]" strokeWidth={1.5} />
+                          {ch.folder}
+                        </span>
+                      )}
+                      {muted && (
+                        <span className="shrink-0 font-mono text-xs text-[#FF6B00] tabular-nums">
+                          Muted until {new Date(ch.muted_until!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {user.role === 'admin' && (
+                        <>
                           <button
-                            key={val}
                             type="button"
-                            onClick={() => updateChannel(ch.id, { min_severity: val })}
-                            className={`h-7 px-2 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer ${
-                              curSev === val
-                                ? 'bg-[#18181C] text-[#EDEDED]'
-                                : 'text-[#71717A] hover:text-[#A1A1A6]'
+                            onClick={() => startEditChannel(ch)}
+                            aria-label={`Edit ${ch.name}`}
+                            title="Edit channel"
+                            className={`w-7 h-7 rounded-md inline-flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+                              isEditing
+                                ? 'bg-[#FF6B00]/15 text-[#FF6B00]'
+                                : 'text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.08]'
                             }`}
                           >
-                            {label}
+                            <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} />
                           </button>
-                        ))}
+                          {ch.slug !== 'general' && (
+                            <button
+                              type="button"
+                              onClick={() => deleteChannel(ch.id)}
+                              aria-label={`Delete ${ch.name}`}
+                              title="Delete channel"
+                              className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[#71717A] hover:text-[#E5484D] hover:bg-[#E5484D]/10 transition-colors duration-150 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={subbed}
+                        aria-label={`Toggle ${ch.name}`}
+                        onClick={() => updateChannel(ch.id, { subscribed: !subbed })}
+                        className={`relative shrink-0 w-9 h-5 rounded-full transition-colors duration-150 cursor-pointer ${
+                          subbed ? 'bg-[var(--wt-accent)]' : 'bg-[#27272A]'
+                        }`}
+                      >
+                        <span
+                          className={`block w-3.5 h-3.5 rounded-full bg-white transition-transform duration-150 ${
+                            subbed ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Body: inline edit OR notification controls */}
+                  <div className="p-3.5 pl-5 space-y-3">
+                    {isEditing && user.role === 'admin' && (
+                      <div className="space-y-3 pb-3 border-b border-white/[0.06]">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="color"
+                            value={editChColor}
+                            onChange={(e) => setEditChColor(e.target.value)}
+                            className="w-9 h-9 bg-black border border-white/[0.08] rounded-lg cursor-pointer shrink-0 p-0.5"
+                          />
+                          <input
+                            type="text"
+                            value={editChName}
+                            onChange={(e) => setEditChName(e.target.value)}
+                            placeholder="Channel name"
+                            maxLength={40}
+                            className="flex-1 min-w-0 h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
+                          />
+                        </div>
+                        <div className="grid sm:grid-cols-2 gap-2">
+                          <FolderSelect
+                            value={editChFolder}
+                            onChange={setEditChFolder}
+                            options={folderNames}
+                          />
+                          <input
+                            type="text"
+                            value={editChDesc}
+                            onChange={(e) => setEditChDesc(e.target.value)}
+                            placeholder="Description"
+                            maxLength={200}
+                            className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editChSig}
+                              onChange={(e) => setEditChSig(e.target.checked)}
+                              className="accent-[#FF6B00]"
+                            />
+                            Signal backup
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditChId(null)}
+                              className="h-8 px-3 rounded-lg bg-[#18181C] text-xs text-[#A1A1A6] hover:text-[#EDEDED] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => saveEditChannel(ch.id)}
+                              className="h-8 px-3 rounded-lg bg-[#EDEDED] text-black text-xs font-medium cursor-pointer"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 2x2 notification controls grid */}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs text-[#71717A] mb-1.5">Severity</div>
+                        <div className="inline-flex flex-wrap p-0.5 rounded-lg bg-black border border-white/[0.08]">
+                          {([
+                            ['info', 'Info+'],
+                            ['warn', 'Warn+'],
+                            ['critical', 'Crit'],
+                          ] as [Severity, string][]).map(([val, label]) => (
+                            <button
+                              key={val}
+                              type="button"
+                              onClick={() => updateChannel(ch.id, { min_severity: val })}
+                              className={`h-7 px-2 rounded-md text-xs font-medium transition-colors duration-150 cursor-pointer ${
+                                curSev === val
+                                  ? 'bg-[#18181C] text-[#EDEDED]'
+                                  : 'text-[#71717A] hover:text-[#A1A1A6]'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="min-w-0">
+                        <div className="text-xs text-[#71717A] mb-1.5">Mute</div>
+                        {muted ? (
+                          <button
+                            type="button"
+                            onClick={() => updateChannel(ch.id, { mute_minutes: 0 })}
+                            className="h-8 px-3 rounded-lg bg-[#FF6B00]/15 text-[#FF6B00] text-xs font-medium hover:bg-[#FF6B00]/25 transition-colors duration-150 cursor-pointer"
+                          >
+                            Unmute
+                          </button>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomMuteId(null);
+                                updateChannel(ch.id, { mute_minutes: 60 });
+                              }}
+                              className="h-8 px-2 rounded-lg bg-[#18181C] border border-white/[0.06] font-mono text-xs text-[#A1A1A6] hover:text-[#EDEDED] tabular-nums transition-colors duration-150 cursor-pointer"
+                            >
+                              1h
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustomMuteId(null);
+                                updateChannel(ch.id, { mute_minutes: 480 });
+                              }}
+                              className="h-8 px-2 rounded-lg bg-[#18181C] border border-white/[0.06] font-mono text-xs text-[#A1A1A6] hover:text-[#EDEDED] tabular-nums transition-colors duration-150 cursor-pointer"
+                            >
+                              8h
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCustomMuteId(showCustom ? null : ch.id)}
+                              className={`h-8 px-2 rounded-lg border text-xs transition-colors duration-150 cursor-pointer ${
+                                showCustom
+                                  ? 'bg-[#FF6B00]/15 border-[#FF6B00]/40 text-[#FF6B00]'
+                                  : 'bg-[#18181C] border-white/[0.06] text-[#A1A1A6] hover:text-[#EDEDED]'
+                              }`}
+                            >
+                              Custom
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    <div className="min-w-0">
-                      <div className="text-xs text-[#71717A] mb-1.5">Mute</div>
-                      {muted ? (
+                    {showCustom && (
+                      <div className="flex items-center gap-2 pt-3 border-t border-white/[0.06]">
+                        <input
+                          type="number"
+                          min={1}
+                          max={10080}
+                          value={customMuteVal}
+                          onChange={(e) => setCustomMuteVal(e.target.value)}
+                          className="w-16 h-8 bg-black border border-white/[0.08] rounded-lg px-2 font-mono text-xs text-[#EDEDED] tabular-nums focus:outline-none focus:border-[#FF6B00]"
+                        />
+                        <select
+                          value={customMuteUnit}
+                          onChange={(e) => setCustomMuteUnit(e.target.value as 'm' | 'h')}
+                          className="h-8 bg-black border border-white/[0.08] rounded-lg px-2 text-xs text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
+                        >
+                          <option value="m">min</option>
+                          <option value="h">hr</option>
+                        </select>
                         <button
                           type="button"
-                          onClick={() => updateChannel(ch.id, { mute_minutes: 0 })}
-                          className="h-8 px-3 rounded-lg bg-[#FF6B00]/15 text-[#FF6B00] text-xs font-medium hover:bg-[#FF6B00]/25 transition-colors duration-150 cursor-pointer"
+                          onClick={() => {
+                            const n = Math.max(1, parseInt(customMuteVal, 10) || 30);
+                            const mins = customMuteUnit === 'h' ? n * 60 : n;
+                            setCustomMuteId(null);
+                            updateChannel(ch.id, { mute_minutes: mins });
+                          }}
+                          className="h-8 px-3 rounded-lg bg-[#EDEDED] text-black text-xs font-medium cursor-pointer ml-auto"
                         >
-                          Unmute
+                          Mute
                         </button>
-                      ) : (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomMuteId(null);
-                              updateChannel(ch.id, { mute_minutes: 60 });
-                            }}
-                            className="h-8 px-2 rounded-lg bg-[#18181C] border border-white/[0.06] font-mono text-xs text-[#A1A1A6] hover:text-[#EDEDED] tabular-nums transition-colors duration-150 cursor-pointer"
-                          >
-                            1h
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCustomMuteId(null);
-                              updateChannel(ch.id, { mute_minutes: 480 });
-                            }}
-                            className="h-8 px-2 rounded-lg bg-[#18181C] border border-white/[0.06] font-mono text-xs text-[#A1A1A6] hover:text-[#EDEDED] tabular-nums transition-colors duration-150 cursor-pointer"
-                          >
-                            8h
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setCustomMuteId(showCustom ? null : ch.id)}
-                            className={`h-8 px-2 rounded-lg border text-xs transition-colors duration-150 cursor-pointer ${
-                              showCustom
-                                ? 'bg-[#FF6B00]/15 border-[#FF6B00]/40 text-[#FF6B00]'
-                                : 'bg-[#18181C] border-white/[0.06] text-[#A1A1A6] hover:text-[#EDEDED]'
-                            }`}
-                          >
-                            Custom
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => setCustomMuteId(null)}
+                          className="h-8 px-2 rounded-lg text-xs text-[#71717A] hover:text-[#EDEDED] cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
                   </div>
-
-                  {showCustom && (
-                    <div className="flex items-center gap-2 pt-3 mt-3 border-t border-white/[0.06]">
-                      <input
-                        type="number"
-                        min={1}
-                        max={10080}
-                        value={customMuteVal}
-                        onChange={(e) => setCustomMuteVal(e.target.value)}
-                        className="w-16 h-8 bg-black border border-white/[0.08] rounded-lg px-2 font-mono text-xs text-[#EDEDED] tabular-nums focus:outline-none focus:border-[#FF6B00]"
-                      />
-                      <select
-                        value={customMuteUnit}
-                        onChange={(e) => setCustomMuteUnit(e.target.value as 'm' | 'h')}
-                        className="h-8 bg-black border border-white/[0.08] rounded-lg px-2 text-xs text-[#EDEDED] focus:outline-none focus:border-[#FF6B00]"
-                      >
-                        <option value="m">min</option>
-                        <option value="h">hr</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const n = Math.max(1, parseInt(customMuteVal, 10) || 30);
-                          const mins = customMuteUnit === 'h' ? n * 60 : n;
-                          setCustomMuteId(null);
-                          updateChannel(ch.id, { mute_minutes: mins });
-                        }}
-                        className="h-8 px-3 rounded-lg bg-[#EDEDED] text-black text-xs font-medium cursor-pointer ml-auto"
-                      >
-                        Mute
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCustomMuteId(null)}
-                        className="h-8 px-2 rounded-lg text-xs text-[#71717A] hover:text-[#EDEDED] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  )}
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
-      </section>
+      )}
 
+      {/* IGNORED */}
+      {tab === 'ignored' && (
+        <div className="max-w-3xl">
       {/* Ignored Alerts */}
       <section className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
         <div>
@@ -606,7 +977,12 @@ export const PreferencesView: React.FC<Props> = ({
           </div>
         )}
       </section>
+        </div>
+      )}
 
+      {/* SECURITY */}
+      {tab === 'security' && (
+        <div className="space-y-6 max-w-3xl">
       {/* Passkeys */}
       <section className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-4">
         <div>
@@ -695,6 +1071,8 @@ export const PreferencesView: React.FC<Props> = ({
           Update password
         </button>
       </form>
+        </div>
+      )}
     </div>
   );
 };

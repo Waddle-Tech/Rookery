@@ -5,10 +5,10 @@ import { LoginView } from './components/LoginView';
 import { FeedView } from './components/FeedView';
 import { PreferencesView } from './components/PreferencesView';
 import { AdminView } from './components/AdminView';
-import { AboutModal } from './components/AboutModal';
 import { Bell, ChevronDown, ChevronRight, Folder, LogOut, Settings2, Shield } from 'lucide-react';
 
 type View = 'feed' | 'prefs' | 'admin';
+type AdminTab = 'sources' | 'users' | 'signal' | 'branding' | 'about';
 
 const DEFAULT_BRAND: BrandConfig = {
   app_name: 'Rookery',
@@ -24,10 +24,12 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [view, setView] = useState<View>('feed');
-  const [adminInitialTab, setAdminInitialTab] = useState<'sources' | 'channels' | 'users' | 'signal' | 'branding' | 'about'>('sources');
+  const [adminTabRequest, setAdminTabRequest] = useState<{ tab: AdminTab; seq: number }>({
+    tab: 'sources',
+    seq: 0,
+  });
   const [brand, setBrand] = useState<BrandConfig>(DEFAULT_BRAND);
   const [about, setAbout] = useState<AboutInfo | null>(null);
-  const [aboutOpen, setAboutOpen] = useState(false);
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(() => {
     try {
       const raw = window.localStorage.getItem('rookery_collapsed_folders');
@@ -227,7 +229,12 @@ export default function App() {
   }
 
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
-  const versionLabel = `v${about?.version || '1.1.3'}`;
+  const versionLabel = `v${about?.version || '1.1.4'}`;
+  const openAbout = () => {
+    if (user.role !== 'admin') return;
+    setAdminTabRequest((prev) => ({ tab: 'about', seq: prev.seq + 1 }));
+    setView('admin');
+  };
   const ungroupedChannels = channels.filter((c) => !(c.folder || '').trim());
   const folderMap = new Map<string, Channel[]>();
   for (const ch of channels) {
@@ -385,19 +392,34 @@ export default function App() {
 
         {/* Always-visible Version & Sign out footer */}
         <div className="shrink-0 pt-3 mt-3 border-t border-white/[0.08] space-y-1">
-          <button
-            type="button"
-            onClick={() => setAboutOpen(true)}
-            className="w-full h-8 flex items-center justify-between px-3 rounded-lg text-xs text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.04] transition-colors duration-150 cursor-pointer"
-            title="About & version"
-          >
-            <span className="font-mono tabular-nums">{versionLabel}</span>
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
+          {user.role === 'admin' ? (
+            <button
+              type="button"
+              onClick={openAbout}
+              className={`w-full h-8 flex items-center justify-between px-3 rounded-lg text-xs transition-colors duration-150 cursor-pointer ${
+                view === 'admin' && adminTabRequest.tab === 'about'
+                  ? 'bg-[#18181C] text-[#EDEDED]'
+                  : 'text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.04]'
               }`}
-            />
-          </button>
+              title="Open About page"
+            >
+              <span className="font-mono tabular-nums">{versionLabel}</span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
+                }`}
+              />
+            </button>
+          ) : (
+            <div className="w-full h-8 flex items-center justify-between px-3 text-xs text-[#71717A]">
+              <span className="font-mono tabular-nums">{versionLabel}</span>
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
+                }`}
+              />
+            </div>
+          )}
           <button
             onClick={handleLogout}
             className="w-full h-9 flex items-center gap-2.5 px-3 rounded-lg text-[13px] text-[#71717A] hover:text-[#E5484D] hover:bg-[#E5484D]/10 transition-colors duration-150 cursor-pointer"
@@ -421,19 +443,30 @@ export default function App() {
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setAboutOpen(true)}
-            className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums px-2 py-1 rounded-md border border-white/[0.1] bg-[#111114] text-[#D4D4D8] cursor-pointer"
-            title="About & version"
-          >
-            {versionLabel}
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
-              }`}
-            />
-          </button>
+          {user.role === 'admin' ? (
+            <button
+              type="button"
+              onClick={openAbout}
+              className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums px-2 py-1 rounded-md border border-white/[0.1] bg-[#111114] text-[#D4D4D8] cursor-pointer"
+              title="Open About page"
+            >
+              {versionLabel}
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
+                }`}
+              />
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums px-2 py-1 rounded-md border border-white/[0.1] bg-[#111114] text-[#71717A]">
+              {versionLabel}
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  about?.update_available ? 'bg-[#FF6B00]' : 'bg-[#30A46C]'
+                }`}
+              />
+            </span>
+          )}
           <button
             onClick={handleLogout}
             title="Sign out"
@@ -480,26 +513,12 @@ export default function App() {
         {view === 'admin' && user.role === 'admin' && (
           <AdminView
             brand={brand}
-            initialTab={adminInitialTab}
+            tabRequest={adminTabRequest}
             onBrandUpdated={loadBrand}
-            onRefreshChannels={loadChannels}
             notify={notify}
           />
         )}
       </main>
-
-      <AboutModal
-        open={aboutOpen}
-        onClose={() => setAboutOpen(false)}
-        brand={brand}
-        about={about}
-        isAdmin={user.role === 'admin'}
-        onOpenAdminAbout={() => {
-          setAboutOpen(false);
-          setAdminInitialTab('about');
-          setView('admin');
-        }}
-      />
 
       {/* Mobile Bottom Nav */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-20 bg-[#0A0A0C]/95 border-t border-white/[0.08] flex justify-around py-2 px-4">

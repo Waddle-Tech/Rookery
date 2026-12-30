@@ -113,6 +113,12 @@ def init_db() -> str | None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS folders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS channels (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 slug TEXT NOT NULL UNIQUE,
@@ -232,6 +238,11 @@ def init_db() -> str | None:
         ch_cols = {r["name"] for r in conn.execute("PRAGMA table_info(channels)").fetchall()}
         if "folder" not in ch_cols:
             conn.execute("ALTER TABLE channels ADD COLUMN folder TEXT NOT NULL DEFAULT ''")
+        now = utc_now_iso()
+        conn.execute(
+            "INSERT OR IGNORE INTO folders (name, created_at) SELECT DISTINCT folder, ? FROM channels WHERE folder != ''",
+            (now,),
+        )
 
         now = utc_now_iso()
         for slug, name, color, desc, sig in DEFAULT_CHANNELS:
