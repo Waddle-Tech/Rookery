@@ -191,7 +191,7 @@ Verify it's healthy:
 
 ```bash
 curl http://localhost:8000/api/health
-# {"status":"ok","service":"rookery","version":"1.1.5"}
+# {"status":"ok","service":"rookery","version":"1.1.6"}
 ```
 
 Open `APP_URL` in your browser and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.

@@ -3,6 +3,16 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.6] - 2026-12-30
+
+### Fixed
+- **Admin tab reset:** Navigating to **Admin** from the sidebar or mobile bottom nav now always opens on **Webhook sources** (clicking the version badge still jumps directly to **Admin → About**).
+- **Compose `DATA_DIR` pin:** Explicitly pinned `DATA_DIR=/data` in `docker-compose.yml` so host `DATA_DIR` entries in `.env` never override the container data path when using `env_file`.
+
+### Added
+- **Password confirmation:** Added a **Confirm new password** field with inline mismatch feedback in **Admin → Security → Password**.
+- Bumped application version to `1.1.6`.
+
 ## [1.1.5] - 2026-12-30
 
 ### Added

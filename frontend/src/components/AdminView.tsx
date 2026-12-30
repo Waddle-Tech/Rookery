@@ -53,6 +53,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
   const [pkBusy, setPkBusy] = useState(false);
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -152,6 +153,10 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
 
   const changePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (newPw !== confirmPw) {
+      notify('New passwords do not match', true);
+      return;
+    }
     try {
       await api('/api/v1/auth/password', {
         method: 'POST',
@@ -159,6 +164,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
       });
       setCurPw('');
       setNewPw('');
+      setConfirmPw('');
       notify('Password updated');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Password change failed', true);
@@ -1230,7 +1236,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
             className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3"
           >
             <h2 className="text-sm font-medium text-[#EDEDED]">Password</h2>
-            <div className="grid sm:grid-cols-2 gap-3">
+            <div className="grid sm:grid-cols-3 gap-3">
               <input
                 type="password"
                 required
@@ -1243,12 +1249,28 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 type="password"
                 required
                 minLength={8}
-                placeholder="New password (8+ characters)"
+                placeholder="New password (8+ chars)"
                 value={newPw}
                 onChange={(e) => setNewPw(e.target.value)}
                 className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
               />
+              <input
+                type="password"
+                required
+                minLength={8}
+                placeholder="Confirm new password"
+                value={confirmPw}
+                onChange={(e) => setConfirmPw(e.target.value)}
+                className={`h-9 bg-black border rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none ${
+                  confirmPw && newPw !== confirmPw
+                    ? 'border-[#E5484D] focus:border-[#E5484D]'
+                    : 'border-white/[0.08] focus:border-[#FF6B00]'
+                }`}
+              />
             </div>
+            {confirmPw && newPw !== confirmPw && (
+              <p className="text-xs text-[#E5484D]">New passwords do not match</p>
+            )}
             <button
               type="submit"
               className="h-9 bg-[#18181C] hover:bg-white/[0.08] border border-white/[0.08] text-[#EDEDED] text-[13px] font-medium px-4 rounded-lg transition-colors duration-150 cursor-pointer"
@@ -1273,7 +1295,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-[#EDEDED]">Rookery</span>
                   <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8]">
-                    v{about?.version || '1.1.5'}
+                    v{about?.version || '1.1.6'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1 text-xs">
@@ -1297,7 +1319,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                     </span>
                   ) : (
                     <span className="text-[#A1A1A6]">
-                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.5'}`}
+                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.6'}`}
                     </span>
                   )}
                 </div>

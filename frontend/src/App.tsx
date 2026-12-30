@@ -230,7 +230,14 @@ export default function App() {
   }
 
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
-  const versionLabel = `v${about?.version || '1.1.5'}`;
+  const versionLabel = `v${about?.version || '1.1.6'}`;
+  const openView = (next: View) => {
+    if (next === 'admin') {
+      setActiveAdminTab('sources');
+      setAdminTabRequest((prev) => ({ tab: 'sources', seq: prev.seq + 1 }));
+    }
+    setView(next);
+  };
   const openAbout = () => {
     if (user.role !== 'admin') return;
     setActiveAdminTab('about');
@@ -305,7 +312,7 @@ export default function App() {
             return (
               <button
                 key={item.id}
-                onClick={() => setView(item.id)}
+                onClick={() => openView(item.id)}
                 className={`w-full h-9 flex items-center gap-2.5 px-3 rounded-lg text-[13px] font-medium transition-colors duration-150 cursor-pointer ${
                   active
                     ? 'bg-[#18181C] text-[#EDEDED] border border-white/[0.08]'
@@ -531,7 +538,7 @@ export default function App() {
           return (
             <button
               key={item.id}
-              onClick={() => setView(item.id)}
+              onClick={() => openView(item.id)}
               className={`flex flex-col items-center gap-1 px-4 py-1 rounded-lg text-xs font-medium cursor-pointer ${
                 active ? 'text-[var(--wt-accent)]' : 'text-[#71717A]'
               }`}
