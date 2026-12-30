@@ -9,6 +9,7 @@ type PrefsTab = 'notifications' | 'channels' | 'rules' | 'ignored';
 interface Props {
   user: User;
   channels: Channel[];
+  delivery?: { push: boolean; sms: boolean; signal: boolean };
   onUserUpdated: (user: User) => void;
   onRefreshChannels: () => void;
   notify: (msg: string, isError?: boolean) => void;
@@ -17,6 +18,7 @@ interface Props {
 export const PreferencesView: React.FC<Props> = ({
   user,
   channels,
+  delivery = { push: true, sms: false, signal: false },
   onUserUpdated,
   onRefreshChannels,
   notify,
@@ -480,7 +482,7 @@ export const PreferencesView: React.FC<Props> = ({
 
       {/* Quiet Hours & Signal */}
       <section className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-4">
-        <h2 className="text-sm font-medium text-[#EDEDED]">Quiet hours and Signal backup</h2>
+        <h2 className="text-sm font-medium text-[#EDEDED]">Quiet hours and Signal</h2>
 
         <label className="flex items-center gap-2.5 text-[13px] text-[#A1A1A6] cursor-pointer">
           <input
@@ -524,7 +526,7 @@ export const PreferencesView: React.FC<Props> = ({
 
         <div>
           <label className="block text-xs text-[#71717A] mb-1">
-            Signal phone number (optional backup)
+            Signal phone number (optional)
           </label>
           <input
             type="tel"
@@ -636,14 +638,22 @@ export const PreferencesView: React.FC<Props> = ({
                       onChange={(e) => setChColor(e.target.value)}
                       className="w-9 h-9 bg-black border border-white/[0.08] rounded-lg cursor-pointer p-0.5"
                     />
-                    <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer">
-                      <input type="checkbox" checked={chSig} onChange={(e) => setChSig(e.target.checked)} className="accent-[#FF6B00]" />
-                      Signal backup
-                    </label>
-                    <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer">
-                      <input type="checkbox" checked={chSms} onChange={(e) => setChSms(e.target.checked)} className="accent-[#FF6B00]" />
-                      SMS
-                    </label>
+                    {delivery.signal ? (
+                      <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer">
+                        <input type="checkbox" checked={chSig} onChange={(e) => setChSig(e.target.checked)} className="accent-[#FF6B00]" />
+                        Signal
+                      </label>
+                    ) : (
+                      <span className="text-xs text-[#71717A]">Signal is not configured</span>
+                    )}
+                    {delivery.sms ? (
+                      <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer">
+                        <input type="checkbox" checked={chSms} onChange={(e) => setChSms(e.target.checked)} className="accent-[#FF6B00]" />
+                        SMS
+                      </label>
+                    ) : (
+                      <span className="text-xs text-[#71717A]">Direct SMS is not configured</span>
+                    )}
                   </div>
                   <button
                     type="submit"
@@ -685,6 +695,16 @@ export const PreferencesView: React.FC<Props> = ({
                         <span className="inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#A1A1A6]">
                           <Folder className="w-3 h-3 text-[#71717A]" strokeWidth={1.5} />
                           {ch.folder}
+                        </span>
+                      )}
+                      {ch.signal_fallback && delivery.signal && (
+                        <span className="text-xs font-mono px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#A1A1A6]">
+                          Signal
+                        </span>
+                      )}
+                      {(ch.sms_enabled ?? true) && delivery.sms && (
+                        <span className="text-xs font-mono px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.08] text-[#A1A1A6]">
+                          SMS
                         </span>
                       )}
                       {muted && (
@@ -778,24 +798,32 @@ export const PreferencesView: React.FC<Props> = ({
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-3">
-                            <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={editChSig}
-                                onChange={(e) => setEditChSig(e.target.checked)}
-                                className="accent-[#FF6B00]"
-                              />
-                              Signal backup
-                            </label>
-                            <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={editChSms}
-                                onChange={(e) => setEditChSms(e.target.checked)}
-                                className="accent-[#FF6B00]"
-                              />
-                              SMS
-                            </label>
+                            {delivery.signal ? (
+                              <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editChSig}
+                                  onChange={(e) => setEditChSig(e.target.checked)}
+                                  className="accent-[#FF6B00]"
+                                />
+                                Signal
+                              </label>
+                            ) : (
+                              <span className="text-xs text-[#71717A]">Signal is not configured</span>
+                            )}
+                            {delivery.sms ? (
+                              <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editChSms}
+                                  onChange={(e) => setEditChSms(e.target.checked)}
+                                  className="accent-[#FF6B00]"
+                                />
+                                SMS
+                              </label>
+                            ) : (
+                              <span className="text-xs text-[#71717A]">Direct SMS is not configured</span>
+                            )}
                           </div>
                           <div className="flex items-center gap-2">
                             <button

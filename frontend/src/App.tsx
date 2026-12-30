@@ -246,7 +246,7 @@ export default function App() {
   }
 
   const totalFiring = channels.reduce((sum, c) => sum + (c.firing_count || 0), 0);
-  const versionLabel = `v${about?.version || '1.1.7'}`;
+  const versionLabel = `v${about?.version || '1.1.8'}`;
   const openView = (next: View) => {
     if (next === 'admin') {
       setActiveAdminTab('sources');
@@ -531,6 +531,7 @@ export default function App() {
           <PreferencesView
             user={user}
             channels={channels}
+            delivery={about?.delivery || { push: true, sms: false, signal: false }}
             onUserUpdated={setUser}
             onRefreshChannels={loadChannels}
             notify={notify}

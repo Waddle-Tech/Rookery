@@ -3,6 +3,15 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.8] - 2026-12-30
+
+### Changed
+- **Always open Rookery on push notification tap:** Web Push notifications now always open the alert hub on the matching channel (`/?channel=<slug>`) instead of redirecting straight to external service links (external links remain on the card's **Open** button).
+- **Channel delivery badges & unconfigured callouts (`Preferences → Channels`):** Each channel card now shows subtle `Signal` / `SMS` pills for the transports configured on it; when Direct SMS or Signal is not configured on the server, the forms call that out clearly instead of showing an active checkbox.
+- **Neutral Signal wording:** Renamed `"Signal backup"` labels to `"Signal"` so users aren't pushed toward SMS or forced to treat Signal as backup-only.
+- **Clearer Maintenance toggle (`Admin → Webhook sources`):** Updated the toggle labels to **`Live · Dry-run off`** (green dot) and **`Maintenance (holding SMS/Signal)`** (amber) with descriptive tooltips.
+- Bumped application version to `1.1.8`.
+
 ## [1.1.7] - 2026-12-30
 
 ### Added

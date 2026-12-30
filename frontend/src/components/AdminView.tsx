@@ -523,14 +523,28 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                   <button
                     type="button"
                     onClick={() => toggleSourceMaintenance(s)}
+                    title={
+                      s.maintenance_mode
+                        ? 'Click to resume live SMS & Signal delivery'
+                        : 'Click to enable Maintenance mode (holds SMS & Signal and previews what would send)'
+                    }
                     className={`h-7 inline-flex items-center gap-1.5 text-xs font-medium px-2.5 rounded-md border transition-colors duration-150 cursor-pointer ${
                       s.maintenance_mode
                         ? 'bg-[#FF6B00]/15 border-[#FF6B00]/40 text-[#FF6B00]'
                         : 'bg-[#18181C] border-white/[0.08] text-[#A1A1A6] hover:text-[#EDEDED]'
                     }`}
                   >
-                    <Wrench className="w-3 h-3" strokeWidth={1.5} />
-                    {s.maintenance_mode ? 'Maintenance' : 'Live'}
+                    {s.maintenance_mode ? (
+                      <>
+                        <Wrench className="w-3 h-3 shrink-0" strokeWidth={1.5} />
+                        Maintenance (holding SMS/Signal)
+                      </>
+                    ) : (
+                      <>
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#30A46C] shrink-0" />
+                        Live · Dry-run off
+                      </>
+                    )}
                   </button>
                   <button
                     onClick={() => deleteSource(s.id)}
@@ -629,7 +643,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 onChange={(e) => setSettings({ ...settings, signal_enabled: e.target.checked ? 'true' : 'false' })}
                 className="accent-[#FF6B00]"
               />
-              Enable Signal backup delivery
+              Enable Signal delivery
             </label>
 
             <div className="grid sm:grid-cols-2 gap-3">
@@ -653,7 +667,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 />
               </div>
               <div>
-                <label className="block text-xs text-[#71717A] mb-1">Signal backup mode</label>
+                <label className="block text-xs text-[#71717A] mb-1">Signal mode</label>
                 <select
                   value={settings.signal_mode}
                   onChange={(e) => setSettings({ ...settings, signal_mode: e.target.value })}
@@ -1325,7 +1339,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-[#EDEDED]">Rookery</span>
                   <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8]">
-                    v{about?.version || '1.1.7'}
+                    v{about?.version || '1.1.8'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1 text-xs">
@@ -1349,7 +1363,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                     </span>
                   ) : (
                     <span className="text-[#A1A1A6]">
-                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.7'}`}
+                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.8'}`}
                     </span>
                   )}
                 </div>

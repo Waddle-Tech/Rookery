@@ -136,7 +136,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-APP_VERSION = "1.1.7"
+APP_VERSION = "1.1.8"
 REPO_URL = "https://github.com/Waddle-Tech/Rookery"
 CHANGELOG_URL = "https://github.com/Waddle-Tech/Rookery/blob/main/CHANGELOG.md"
 _UPDATE_CACHE_TTL_SEC = 6 * 3600
