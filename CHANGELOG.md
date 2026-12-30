@@ -3,6 +3,15 @@
 All notable changes to Rookery are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.7] - 2026-12-30
+
+### Added
+- **Maintenance (dry-run) mode on webhook sources:** Toggle any source between **Live** and **Maintenance** in **Admin → Webhook sources**. While in Maintenance, Rookery holds real SMS & Signal sends and tags each alert card with `Maintenance · Would send: SMS · Signal` (or `No text/Signal`) so you can dial in rules safely before going live.
+- **Alert routing rules (`Preferences → Rules`):** Match alerts by text (global or per-channel) to override severity (`info` / `warn` / `critical`), SMS (`always` / `never`), and Signal (`always` / `never`). Channel-specific rules take priority over global rules.
+- **Per-channel `SMS` toggle:** Enable or disable SMS delivery per channel in **Preferences → Channels**.
+- **1-tap "Never text" button on alert cards:** Adds a channel-scoped SMS suppression rule directly from the alert feed.
+- Bumped application version to `1.1.7`.
+
 ## [1.1.6] - 2026-12-30
 
 ### Fixed

@@ -29,6 +29,7 @@ export interface Channel {
   color: string;
   description: string;
   signal_fallback: boolean;
+  sms_enabled?: boolean;
   folder?: string;
   subscribed?: boolean;
   min_severity?: Severity;
@@ -52,6 +53,7 @@ export interface AlertItem {
   external_key: string | null;
   url: string | null;
   tags: string[];
+  would_notify?: string;
   occurrence_count: number;
   created_at: string;
   updated_at: string;
@@ -77,6 +79,7 @@ export interface SourceItem {
   default_channel_slug: string | null;
   token_prefix: string;
   enabled: boolean;
+  maintenance_mode?: boolean;
   last_used_at: string | null;
   created_at: string;
 }
@@ -155,6 +158,18 @@ export interface IgnoredRule {
   title: string;
   external_key: string | null;
   created_by: string;
+  created_at: string;
+}
+
+export interface AlertRule {
+  id: number;
+  channel_id: number | null;
+  channel_name: string | null;
+  channel_color: string | null;
+  match_text: string;
+  override_severity: '' | 'info' | 'warn' | 'critical';
+  sms_action: 'default' | 'force' | 'suppress';
+  signal_action: 'default' | 'force' | 'suppress';
   created_at: string;
 }
 

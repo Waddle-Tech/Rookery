@@ -140,6 +140,7 @@ def init_db() -> str | None:
                 color TEXT NOT NULL DEFAULT '#FF6B00',
                 description TEXT NOT NULL DEFAULT '',
                 signal_fallback INTEGER NOT NULL DEFAULT 0,
+                sms_enabled INTEGER NOT NULL DEFAULT 1,
                 folder TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             );
@@ -163,6 +164,7 @@ def init_db() -> str | None:
                 token_hash TEXT NOT NULL UNIQUE,
                 token_prefix TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
+                maintenance_mode INTEGER NOT NULL DEFAULT 0,
                 last_used_at TEXT,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (default_channel_id) REFERENCES channels(id) ON DELETE SET NULL
@@ -180,6 +182,7 @@ def init_db() -> str | None:
                 external_key TEXT,
                 url TEXT,
                 tags_json TEXT NOT NULL DEFAULT '[]',
+                would_notify TEXT NOT NULL DEFAULT '',
                 occurrence_count INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -225,6 +228,17 @@ def init_db() -> str | None:
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS alert_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id INTEGER,
+                match_text TEXT NOT NULL,
+                override_severity TEXT NOT NULL DEFAULT '',
+                sms_action TEXT NOT NULL DEFAULT 'default',
+                signal_action TEXT NOT NULL DEFAULT 'default',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS passkeys (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -252,6 +266,14 @@ def init_db() -> str | None:
         ch_cols = {r["name"] for r in conn.execute("PRAGMA table_info(channels)").fetchall()}
         if "folder" not in ch_cols:
             conn.execute("ALTER TABLE channels ADD COLUMN folder TEXT NOT NULL DEFAULT ''")
+        if "sms_enabled" not in ch_cols:
+            conn.execute("ALTER TABLE channels ADD COLUMN sms_enabled INTEGER NOT NULL DEFAULT 1")
+        src_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)").fetchall()}
+        if "maintenance_mode" not in src_cols:
+            conn.execute("ALTER TABLE sources ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0")
+        al_cols = {r["name"] for r in conn.execute("PRAGMA table_info(alerts)").fetchall()}
+        if "would_notify" not in al_cols:
+            conn.execute("ALTER TABLE alerts ADD COLUMN would_notify TEXT NOT NULL DEFAULT ''")
         now = utc_now_iso()
         conn.execute(
             "INSERT OR IGNORE INTO folders (name, created_at) SELECT DISTINCT folder, ? FROM channels WHERE folder != ''",
@@ -336,6 +358,7 @@ def serialize_alert(row: sqlite3.Row, channel: dict[str, Any] | None = None) -> 
         "external_key": row["external_key"],
         "url": row["url"],
         "tags": tags,
+        "would_notify": row["would_notify"] if "would_notify" in keys else "",
         "occurrence_count": row["occurrence_count"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],

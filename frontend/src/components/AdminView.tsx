@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { prepareCreationOptions, serializeCreationCredential } from '../webauthn';
 import type { AdminAboutInfo, BrandConfig, Channel, PasskeyItem, SourceItem, SystemSettings, User } from '../types';
-import { Copy, KeyRound, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Copy, KeyRound, Plus, RefreshCw, Trash2, Upload, Wrench } from 'lucide-react';
 
 type AdminTab = 'sources' | 'users' | 'signal' | 'branding' | 'security' | 'about';
 
@@ -238,6 +238,19 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
     await api(`/api/v1/admin/sources/${id}`, { method: 'DELETE' });
     await loadAll();
     notify('Source revoked');
+  };
+
+  const toggleSourceMaintenance = async (s: SourceItem) => {
+    try {
+      await api(`/api/v1/admin/sources/${s.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ maintenance_mode: !s.maintenance_mode }),
+      });
+      await loadAll();
+      notify(s.maintenance_mode ? `${s.name} set to Live` : `${s.name} set to Maintenance (dry-run)`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update source', true);
+    }
   };
 
   const createUser = async (e: React.FormEvent) => {
@@ -494,6 +507,9 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
           )}
 
           <div className="space-y-2">
+            <p className="text-xs text-[#71717A] px-1">
+              Toggle <strong className="text-[#A1A1A6]">Maintenance</strong> on a source to hold real SMS &amp; Signal sends while showing what would have been sent on each alert card.
+            </p>
             {sources.map((s) => (
               <div key={s.id} className="flex items-center justify-between gap-3 bg-[#111114] border border-white/[0.08] rounded-xl px-4 py-3 text-[13px]">
                 <div className="min-w-0">
@@ -503,13 +519,27 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                     {s.last_used_at ? ` · used ${new Date(s.last_used_at).toLocaleString()}` : ''}
                   </div>
                 </div>
-                <button
-                  onClick={() => deleteSource(s.id)}
-                  aria-label="Revoke source"
-                  className="text-[#71717A] hover:text-[#E5484D] p-1 transition-colors duration-150 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" strokeWidth={1.5} />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => toggleSourceMaintenance(s)}
+                    className={`h-7 inline-flex items-center gap-1.5 text-xs font-medium px-2.5 rounded-md border transition-colors duration-150 cursor-pointer ${
+                      s.maintenance_mode
+                        ? 'bg-[#FF6B00]/15 border-[#FF6B00]/40 text-[#FF6B00]'
+                        : 'bg-[#18181C] border-white/[0.08] text-[#A1A1A6] hover:text-[#EDEDED]'
+                    }`}
+                  >
+                    <Wrench className="w-3 h-3" strokeWidth={1.5} />
+                    {s.maintenance_mode ? 'Maintenance' : 'Live'}
+                  </button>
+                  <button
+                    onClick={() => deleteSource(s.id)}
+                    aria-label="Revoke source"
+                    className="text-[#71717A] hover:text-[#E5484D] p-1 transition-colors duration-150 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1295,7 +1325,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold text-[#EDEDED]">Rookery</span>
                   <span className="font-mono text-xs tabular-nums px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] text-[#D4D4D8]">
-                    v{about?.version || '1.1.6'}
+                    v{about?.version || '1.1.7'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 mt-1 text-xs">
@@ -1319,7 +1349,7 @@ export const AdminView: React.FC<Props> = ({ brand, tabRequest, onTabChange, onB
                     </span>
                   ) : (
                     <span className="text-[#A1A1A6]">
-                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.6'}`}
+                      {about?.latest_version ? 'Up to date' : `Running v${about?.version || '1.1.7'}`}
                     </span>
                   )}
                 </div>

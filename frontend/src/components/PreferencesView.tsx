@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { api, urlBase64ToUint8Array } from '../api';
-import type { Channel, FolderItem, IgnoredRule, PushSubscriptionItem, Severity, User } from '../types';
+import type { AlertRule, Channel, FolderItem, IgnoredRule, PushSubscriptionItem, Severity, User } from '../types';
 import { Folder, Pencil, Plus, Smartphone, Trash2, X } from 'lucide-react';
 import { FolderSelect } from './FolderSelect';
 
-type PrefsTab = 'notifications' | 'channels' | 'ignored';
+type PrefsTab = 'notifications' | 'channels' | 'rules' | 'ignored';
 
 interface Props {
   user: User;
@@ -46,6 +46,7 @@ export const PreferencesView: React.FC<Props> = ({
   const [chDesc, setChDesc] = useState('');
   const [chFolder, setChFolder] = useState('');
   const [chSig, setChSig] = useState(false);
+  const [chSms, setChSms] = useState(true);
 
   const [editChId, setEditChId] = useState<number | null>(null);
   const [editChName, setEditChName] = useState('');
@@ -53,6 +54,14 @@ export const PreferencesView: React.FC<Props> = ({
   const [editChDesc, setEditChDesc] = useState('');
   const [editChFolder, setEditChFolder] = useState('');
   const [editChSig, setEditChSig] = useState(false);
+  const [editChSms, setEditChSms] = useState(true);
+
+  const [rules, setRules] = useState<AlertRule[]>([]);
+  const [ruleMatch, setRuleMatch] = useState('');
+  const [ruleChId, setRuleChId] = useState('');
+  const [ruleSev, setRuleSev] = useState<'' | 'info' | 'warn' | 'critical'>('');
+  const [ruleSms, setRuleSms] = useState<'default' | 'force' | 'suppress'>('default');
+  const [ruleSig, setRuleSig] = useState<'default' | 'force' | 'suppress'>('default');
 
   const [subs, setSubs] = useState<PushSubscriptionItem[]>([]);
   const [ignoredRules, setIgnoredRules] = useState<IgnoredRule[]>([]);
@@ -104,11 +113,56 @@ export const PreferencesView: React.FC<Props> = ({
     }
   };
 
+  const loadRules = async () => {
+    try {
+      const res = await api<{ rules: AlertRule[] }>('/api/v1/rules');
+      setRules(res.rules);
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     loadSubs();
     loadIgnored();
     loadFolders();
+    loadRules();
   }, []);
+
+  const createRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ruleMatch.trim()) return;
+    try {
+      await api('/api/v1/rules', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel_id: ruleChId ? Number(ruleChId) : null,
+          match_text: ruleMatch.trim(),
+          override_severity: ruleSev,
+          sms_action: ruleSms,
+          signal_action: ruleSig,
+        }),
+      });
+      setRuleMatch('');
+      setRuleSev('');
+      setRuleSms('default');
+      setRuleSig('default');
+      await loadRules();
+      notify('Routing rule added');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to add rule', true);
+    }
+  };
+
+  const deleteRule = async (id: number) => {
+    try {
+      await api(`/api/v1/rules/${id}`, { method: 'DELETE' });
+      await loadRules();
+      notify('Routing rule removed');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to remove rule', true);
+    }
+  };
 
   const folderNames = folders.map((f) => f.name);
 
@@ -151,6 +205,7 @@ export const PreferencesView: React.FC<Props> = ({
           description: chDesc,
           folder: chFolder.trim(),
           signal_fallback: chSig,
+          sms_enabled: chSms,
         }),
       });
       setChName('');
@@ -158,6 +213,7 @@ export const PreferencesView: React.FC<Props> = ({
       setChDesc('');
       setChFolder('');
       setChSig(false);
+      setChSms(true);
       await Promise.all([loadFolders(), onRefreshChannels()]);
       notify('Channel created');
     } catch (err) {
@@ -176,6 +232,7 @@ export const PreferencesView: React.FC<Props> = ({
     setEditChDesc(ch.description);
     setEditChFolder(ch.folder || '');
     setEditChSig(ch.signal_fallback);
+    setEditChSms(ch.sms_enabled ?? true);
   };
 
   const saveEditChannel = async (id: number) => {
@@ -188,6 +245,7 @@ export const PreferencesView: React.FC<Props> = ({
           description: editChDesc.trim(),
           folder: editChFolder.trim(),
           signal_fallback: editChSig,
+          sms_enabled: editChSms,
         }),
       });
       setEditChId(null);
@@ -311,6 +369,7 @@ export const PreferencesView: React.FC<Props> = ({
         {([
           { id: 'notifications', label: 'Notifications' },
           { id: 'channels', label: 'Channels' },
+          { id: 'rules', label: 'Rules' },
           { id: 'ignored', label: 'Ignored' },
         ] as { id: PrefsTab; label: string }[]).map((t) => {
           const active = tab === t.id;
@@ -581,6 +640,10 @@ export const PreferencesView: React.FC<Props> = ({
                       <input type="checkbox" checked={chSig} onChange={(e) => setChSig(e.target.checked)} className="accent-[#FF6B00]" />
                       Signal backup
                     </label>
+                    <label className="flex items-center gap-1.5 text-xs text-[#A1A1A6] cursor-pointer">
+                      <input type="checkbox" checked={chSms} onChange={(e) => setChSms(e.target.checked)} className="accent-[#FF6B00]" />
+                      SMS
+                    </label>
                   </div>
                   <button
                     type="submit"
@@ -714,15 +777,26 @@ export const PreferencesView: React.FC<Props> = ({
                           />
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={editChSig}
-                              onChange={(e) => setEditChSig(e.target.checked)}
-                              className="accent-[#FF6B00]"
-                            />
-                            Signal backup
-                          </label>
+                          <div className="flex flex-wrap items-center gap-3">
+                            <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editChSig}
+                                onChange={(e) => setEditChSig(e.target.checked)}
+                                className="accent-[#FF6B00]"
+                              />
+                              Signal backup
+                            </label>
+                            <label className="flex items-center gap-2 text-xs text-[#A1A1A6] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editChSms}
+                                onChange={(e) => setEditChSms(e.target.checked)}
+                                className="accent-[#FF6B00]"
+                              />
+                              SMS
+                            </label>
+                          </div>
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
@@ -860,6 +934,146 @@ export const PreferencesView: React.FC<Props> = ({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* RULES */}
+      {tab === 'rules' && (
+        <div className="space-y-4 max-w-3xl">
+          <form onSubmit={createRule} className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
+            <div>
+              <h2 className="text-sm font-medium text-[#EDEDED]">Routing rules</h2>
+              <p className="text-[13px] text-[#71717A] mt-0.5">
+                Override severity, SMS, or Signal for specific alerts matching text in their title or message
+              </p>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <input
+                type="text"
+                required
+                value={ruleMatch}
+                onChange={(e) => setRuleMatch(e.target.value)}
+                placeholder="Match text (e.g. Netdata, Jellyfin)"
+                maxLength={120}
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED] placeholder-[#71717A] focus:outline-none focus:border-[#FF6B00]"
+              />
+              <select
+                value={ruleChId}
+                onChange={(e) => setRuleChId(e.target.value)}
+                className="h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+              >
+                <option value="">All channels</option>
+                {channels.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">Severity</label>
+                <select
+                  value={ruleSev}
+                  onChange={(e) => setRuleSev(e.target.value as typeof ruleSev)}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                >
+                  <option value="">Keep severity</option>
+                  <option value="info">Info</option>
+                  <option value="warn">Warn</option>
+                  <option value="critical">Critical</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">SMS</label>
+                <select
+                  value={ruleSms}
+                  onChange={(e) => setRuleSms(e.target.value as typeof ruleSms)}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                >
+                  <option value="default">Default</option>
+                  <option value="force">Always text</option>
+                  <option value="suppress">Never text</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-[#71717A] mb-1">Signal</label>
+                <select
+                  value={ruleSig}
+                  onChange={(e) => setRuleSig(e.target.value as typeof ruleSig)}
+                  className="w-full h-9 bg-black border border-white/[0.08] rounded-lg px-3 text-[13px] text-[#EDEDED]"
+                >
+                  <option value="default">Default</option>
+                  <option value="force">Always send</option>
+                  <option value="suppress">Never send</option>
+                </select>
+              </div>
+            </div>
+            <button
+              type="submit"
+              className="h-9 inline-flex items-center gap-1.5 bg-[#FF6B00] hover:bg-[#e55f00] text-black text-[13px] font-medium px-4 rounded-lg cursor-pointer"
+            >
+              <Plus className="w-4 h-4" strokeWidth={1.5} />
+              Add rule
+            </button>
+          </form>
+
+          <div className="bg-[#111114] border border-white/[0.08] rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-medium text-[#EDEDED]">Active rules</h3>
+            {rules.length === 0 ? (
+              <p className="text-[13px] text-[#71717A]">No routing rules yet</p>
+            ) : (
+              <div className="divide-y divide-white/[0.06]">
+                {rules.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                        <span className="font-medium text-[#EDEDED] truncate">{r.match_text}</span>
+                        <span className="font-mono text-xs text-[#71717A]">
+                          {r.channel_name ? `#${r.channel_name}` : 'All channels'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs">
+                        {r.override_severity && (
+                          <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[#D4D4D8]">
+                            sev: {r.override_severity}
+                          </span>
+                        )}
+                        {r.sms_action !== 'default' && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded ${
+                              r.sms_action === 'suppress'
+                                ? 'bg-[#E5484D]/15 text-[#E5484D]'
+                                : 'bg-[#30A46C]/15 text-[#30A46C]'
+                            }`}
+                          >
+                            sms: {r.sms_action === 'suppress' ? 'never' : 'always'}
+                          </span>
+                        )}
+                        {r.signal_action !== 'default' && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded ${
+                              r.signal_action === 'suppress'
+                                ? 'bg-[#E5484D]/15 text-[#E5484D]'
+                                : 'bg-[#30A46C]/15 text-[#30A46C]'
+                            }`}
+                          >
+                            signal: {r.signal_action === 'suppress' ? 'never' : 'always'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => deleteRule(r.id)}
+                      aria-label="Delete rule"
+                      className="text-[#71717A] hover:text-[#E5484D] p-1 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" strokeWidth={1.5} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

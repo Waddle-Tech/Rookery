@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   Folder,
+  MessageSquareOff,
   Search,
   Send,
   Trash2,
@@ -28,6 +29,7 @@ interface Props {
   onAck: (id: number) => void;
   onResolve: (id: number) => void;
   onIgnore: (id: number) => void;
+  onSuppressSms: (alert: AlertItem) => void;
   onDelete: (id: number) => void;
   onSendTest: () => void;
   liveConnected: boolean;
@@ -66,6 +68,7 @@ export const FeedView: React.FC<Props> = ({
   onAck,
   onResolve,
   onIgnore,
+  onSuppressSms,
   onDelete,
   onSendTest,
   liveConnected,
@@ -274,6 +277,23 @@ export const FeedView: React.FC<Props> = ({
                   {/* Meta & Actions */}
                   <div className="flex flex-wrap items-center justify-between gap-2 mt-3 pt-3 border-t border-white/[0.06]">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {alert.would_notify && alert.would_notify.startsWith('maintenance:') && (() => {
+                        const raw = alert.would_notify.slice('maintenance:'.length);
+                        const isNone = !raw || raw === 'none';
+                        return (
+                          <span
+                            className={`font-mono text-xs px-2 py-0.5 rounded-md border ${
+                              isNone
+                                ? 'bg-white/[0.04] border-white/[0.08] text-[#71717A]'
+                                : 'bg-[#FF6B00]/12 border-[#FF6B00]/30 text-[#FF6B00]'
+                            }`}
+                          >
+                            {isNone
+                              ? 'Maintenance · No text/Signal'
+                              : `Maintenance · Would send: ${raw.split(',').join(' · ')}`}
+                          </span>
+                        );
+                      })()}
                       {alert.tags.map((tag) => (
                         <span
                           key={tag}
@@ -318,6 +338,16 @@ export const FeedView: React.FC<Props> = ({
                         >
                           <CheckCheck className="w-3.5 h-3.5" strokeWidth={1.5} />
                           Resolve
+                        </button>
+                      )}
+                      {alert.status !== 'resolved' && (
+                        <button
+                          onClick={() => onSuppressSms(alert)}
+                          title="Never text for this alert"
+                          aria-label="Never text for this alert"
+                          className="h-7 w-7 inline-flex items-center justify-center rounded-md bg-[#18181C] text-[#A1A1A6] hover:text-[#EDEDED] hover:bg-white/[0.1] transition-colors duration-150 cursor-pointer"
+                        >
+                          <MessageSquareOff className="w-3.5 h-3.5" strokeWidth={1.5} />
                         </button>
                       )}
                       {alert.status !== 'resolved' && (

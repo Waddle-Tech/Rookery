@@ -136,7 +136,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-APP_VERSION = "1.1.6"
+APP_VERSION = "1.1.7"
 REPO_URL = "https://github.com/Waddle-Tech/Rookery"
 CHANGELOG_URL = "https://github.com/Waddle-Tech/Rookery/blob/main/CHANGELOG.md"
 _UPDATE_CACHE_TTL_SEC = 6 * 3600
@@ -254,6 +254,7 @@ class ChannelCreateBody(BaseModel):
     color: str = "#FF6B00"
     description: str = ""
     signal_fallback: bool = False
+    sms_enabled: bool = True
     folder: str = Field(default="", max_length=40)
 
 
@@ -262,7 +263,20 @@ class ChannelUpdateBody(BaseModel):
     description: str | None = Field(default=None, max_length=200)
     color: str | None = None
     signal_fallback: bool | None = None
+    sms_enabled: bool | None = None
     folder: str | None = Field(default=None, max_length=40)
+
+
+class AlertRuleCreateBody(BaseModel):
+    channel_id: int | None = None
+    match_text: str = Field(min_length=1, max_length=120)
+    override_severity: str = ""
+    sms_action: str = "default"
+    signal_action: str = "default"
+
+
+class SourceUpdateBody(BaseModel):
+    maintenance_mode: bool | None = None
 
 
 class SourceCreateBody(BaseModel):
@@ -821,6 +835,7 @@ def list_user_channels(user: dict[str, Any] = Depends(get_current_user)) -> dict
                 "color": r["color"],
                 "description": r["description"],
                 "signal_fallback": bool(r["signal_fallback"]),
+                "sms_enabled": bool(r["sms_enabled"]) if "sms_enabled" in r.keys() else True,
                 "folder": r["folder"] if "folder" in r.keys() else "",
                 "subscribed": bool(r["subscribed"]),
                 "min_severity": r["min_severity"],
@@ -1034,6 +1049,63 @@ async def ignore_alert(alert_id: int, user: dict[str, Any] = Depends(get_current
     return {"status": "ignored"}
 
 
+@app.get("/api/v1/rules")
+def list_alert_rules(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT r.*, c.name AS channel_name, c.color AS channel_color
+            FROM alert_rules r
+            LEFT JOIN channels c ON c.id = r.channel_id
+            ORDER BY r.id DESC
+            """
+        ).fetchall()
+        return {"rules": [dict(r) for r in rows]}
+
+
+@app.post("/api/v1/rules")
+def create_alert_rule(body: AlertRuleCreateBody, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    match_text = body.match_text.strip()[:120]
+    if not match_text:
+        raise HTTPException(status_code=400, detail="match_text cannot be empty")
+    if body.override_severity not in {"", "info", "warn", "critical"}:
+        raise HTTPException(status_code=400, detail="Invalid override_severity")
+    if body.sms_action not in {"default", "force", "suppress"}:
+        raise HTTPException(status_code=400, detail="Invalid sms_action")
+    if body.signal_action not in {"default", "force", "suppress"}:
+        raise HTTPException(status_code=400, detail="Invalid signal_action")
+    with db_conn() as conn:
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO alert_rules (channel_id, match_text, override_severity, sms_action, signal_action, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (body.channel_id, match_text, body.override_severity, body.sms_action, body.signal_action, utc_now_iso()),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=400, detail="Invalid channel_id")
+        conn.commit()
+        row = conn.execute(
+            """
+            SELECT r.*, c.name AS channel_name, c.color AS channel_color
+            FROM alert_rules r
+            LEFT JOIN channels c ON c.id = r.channel_id
+            WHERE r.id = ?
+            """,
+            (cur.lastrowid,),
+        ).fetchone()
+        return {"rule": dict(row)}
+
+
+@app.delete("/api/v1/rules/{rule_id}")
+def delete_alert_rule(rule_id: int, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, str]:
+    with db_conn() as conn:
+        conn.execute("DELETE FROM alert_rules WHERE id = ?", (rule_id,))
+        conn.commit()
+        return {"status": "deleted"}
+
+
 @app.get("/api/v1/ignored")
 def list_ignored_rules(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     with db_conn() as conn:
@@ -1217,7 +1289,12 @@ async def _process_intake(request: Request, adapter_name: str, forced_channel: s
             url=item.url,
             tags=item.tags,
         )
-        await dispatch_alert_notifications(alert, ch, deduped=deduped)
+        await dispatch_alert_notifications(
+            alert,
+            ch,
+            deduped=deduped,
+            maintenance=bool(source.get("maintenance_mode")),
+        )
         created.append(alert)
     return {"accepted": len(created), "ignored": ignored, "alerts": created}
 
@@ -1382,7 +1459,7 @@ def admin_delete_folder(folder_id: int, admin: dict[str, Any] = Depends(require_
 def admin_list_channels(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     with db_conn() as conn:
         rows = conn.execute("SELECT * FROM channels ORDER BY id ASC").fetchall()
-        return {"channels": [{**dict(r), "signal_fallback": bool(r["signal_fallback"])} for r in rows]}
+        return {"channels": [{**dict(r), "signal_fallback": bool(r["signal_fallback"]), "sms_enabled": bool(r["sms_enabled"]) if "sms_enabled" in r.keys() else True} for r in rows]}
 
 
 @app.post("/api/v1/admin/channels")
@@ -1398,13 +1475,14 @@ def admin_create_channel(body: ChannelCreateBody, admin: dict[str, Any] = Depend
         if folder_name:
             conn.execute("INSERT OR IGNORE INTO folders (name, created_at) VALUES (?, ?)", (folder_name, now))
         cur = conn.execute(
-            "INSERT INTO channels (slug, name, color, description, signal_fallback, folder, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO channels (slug, name, color, description, signal_fallback, sms_enabled, folder, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 slug,
                 body.name.strip()[:40],
                 body.color.strip()[:16],
                 body.description.strip()[:200],
                 1 if body.signal_fallback else 0,
+                1 if body.sms_enabled else 0,
                 folder_name,
                 now,
             ),
@@ -1417,7 +1495,7 @@ def admin_create_channel(body: ChannelCreateBody, admin: dict[str, Any] = Depend
             )
         conn.commit()
         row = conn.execute("SELECT * FROM channels WHERE id = ?", (cid,)).fetchone()
-        return {"channel": {**dict(row), "signal_fallback": bool(row["signal_fallback"])}}
+        return {"channel": {**dict(row), "signal_fallback": bool(row["signal_fallback"]), "sms_enabled": bool(row["sms_enabled"]) if "sms_enabled" in row.keys() else True}}
 
 
 @app.put("/api/v1/admin/channels/{channel_id}")
@@ -1446,6 +1524,9 @@ def admin_update_channel(
     if body.signal_fallback is not None:
         updates.append("signal_fallback = ?")
         params.append(1 if body.signal_fallback else 0)
+    if body.sms_enabled is not None:
+        updates.append("sms_enabled = ?")
+        params.append(1 if body.sms_enabled else 0)
     if body.folder is not None:
         updates.append("folder = ?")
         params.append(body.folder.strip()[:40])
@@ -1463,7 +1544,7 @@ def admin_update_channel(
             conn.execute(f"UPDATE channels SET {', '.join(updates)} WHERE id = ?", params)
             conn.commit()
         row = conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone()
-        return {"channel": {**dict(row), "signal_fallback": bool(row["signal_fallback"])}}
+        return {"channel": {**dict(row), "signal_fallback": bool(row["signal_fallback"]), "sms_enabled": bool(row["sms_enabled"]) if "sms_enabled" in row.keys() else True}}
 
 
 @app.delete("/api/v1/admin/channels/{channel_id}")
@@ -1490,13 +1571,13 @@ def admin_list_sources(admin: dict[str, Any] = Depends(require_admin)) -> dict[s
         rows = conn.execute(
             """
             SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
-                   s.enabled, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+                   s.enabled, s.maintenance_mode, s.last_used_at, s.created_at, c.slug AS default_channel_slug
             FROM sources s
             LEFT JOIN channels c ON c.id = s.default_channel_id
             ORDER BY s.id DESC
             """
         ).fetchall()
-        return {"sources": [{**dict(r), "enabled": bool(r["enabled"])} for r in rows]}
+        return {"sources": [{**dict(r), "enabled": bool(r["enabled"]), "maintenance_mode": bool(r["maintenance_mode"])} for r in rows]}
 
 
 @app.post("/api/v1/admin/sources")
@@ -1520,14 +1601,43 @@ def admin_create_source(body: SourceCreateBody, admin: dict[str, Any] = Depends(
         row = conn.execute(
             """
             SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
-                   s.enabled, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+                   s.enabled, s.maintenance_mode, s.last_used_at, s.created_at, c.slug AS default_channel_slug
             FROM sources s
             LEFT JOIN channels c ON c.id = s.default_channel_id
             WHERE s.id = ?
             """,
             (cur.lastrowid,),
         ).fetchone()
-        return {"source": {**dict(row), "enabled": bool(row["enabled"])}, "token": raw_token}
+        return {"source": {**dict(row), "enabled": bool(row["enabled"]), "maintenance_mode": bool(row["maintenance_mode"])}, "token": raw_token}
+
+
+@app.put("/api/v1/admin/sources/{source_id}")
+def admin_update_source(
+    source_id: int,
+    body: SourceUpdateBody,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    with db_conn() as conn:
+        row = conn.execute("SELECT id FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Source not found")
+        if body.maintenance_mode is not None:
+            conn.execute(
+                "UPDATE sources SET maintenance_mode = ? WHERE id = ?",
+                (1 if body.maintenance_mode else 0, source_id),
+            )
+            conn.commit()
+        updated = conn.execute(
+            """
+            SELECT s.id, s.name, s.adapter, s.default_channel_id, s.token_prefix,
+                   s.enabled, s.maintenance_mode, s.last_used_at, s.created_at, c.slug AS default_channel_slug
+            FROM sources s
+            LEFT JOIN channels c ON c.id = s.default_channel_id
+            WHERE s.id = ?
+            """,
+            (source_id,),
+        ).fetchone()
+        return {"source": {**dict(updated), "enabled": bool(updated["enabled"]), "maintenance_mode": bool(updated["maintenance_mode"])}}
 
 
 @app.delete("/api/v1/admin/sources/{source_id}")

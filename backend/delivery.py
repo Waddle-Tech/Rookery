@@ -396,10 +396,30 @@ async def send_sms(
         return False, str(exc)
 
 
+def match_alert_rule(channel_id: int, title: str, message: str) -> dict[str, Any] | None:
+    """Return highest-priority matching routing rule (channel-specific before global)."""
+    haystack = f"{title} {message}".lower()
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM alert_rules
+            WHERE channel_id IS NULL OR channel_id = ?
+            ORDER BY (channel_id IS NULL) ASC, id DESC
+            """,
+            (channel_id,),
+        ).fetchall()
+    for r in rows:
+        needle = (r["match_text"] or "").strip().lower()
+        if needle and needle in haystack:
+            return dict(r)
+    return None
+
+
 async def dispatch_alert_notifications(
     alert: dict[str, Any],
     channel: dict[str, Any],
     deduped: bool = False,
+    maintenance: bool = False,
 ) -> None:
     """Fan out SSE, Web Push, and optional Signal backup for an alert."""
     with db_conn() as conn:
@@ -474,42 +494,77 @@ async def dispatch_alert_notifications(
     sent, _ = await send_webpush_to_subscriptions(target_push_subs, push_payload)
 
     msg_tpl = settings.get("message_template") or DEFAULT_MESSAGE_TEMPLATE
+    rule = match_alert_rule(channel["id"], alert["title"], alert["message"])
+    sig_action = (rule or {}).get("signal_action") or "default"
+    sms_action = (rule or {}).get("sms_action") or "default"
 
-    # 3. Optional Signal backup
+    # Compute Signal decision
     signal_enabled = settings.get("signal_enabled", "false").lower() == "true"
+    should_send_signal = False
     if signal_enabled and signal_recipients and not is_resolved:
-        mode = settings.get("signal_mode", "fallback")
-        should_send_signal = (
-            mode == "all"
-            or (mode == "critical_only" and severity == "critical")
-            or (mode == "fallback" and sent == 0 and bool(channel.get("signal_fallback", 0)))
-        )
-        if should_send_signal:
-            sig_msg = format_alert_message(msg_tpl, alert, channel, max_msg=600)
-            ok, info = await send_signal_message(
-                settings.get("signal_api_url", ""),
-                settings.get("signal_sender_number", ""),
-                signal_recipients,
-                sig_msg,
+        if sig_action == "suppress":
+            should_send_signal = False
+        elif sig_action == "force":
+            should_send_signal = True
+        else:
+            mode = settings.get("signal_mode", "fallback")
+            should_send_signal = (
+                mode == "all"
+                or (mode == "critical_only" and severity == "critical")
+                or (mode == "fallback" and sent == 0 and bool(channel.get("signal_fallback", 0)))
             )
-            if not ok:
-                logger.warning("Signal backup send failed: %s", info)
 
-    # 4. Optional SMS gateway
+    # Compute SMS decision
     sms_enabled = (settings.get("sms_enabled") or ("true" if SMS_ENABLED else "false")).lower() == "true"
     sms_to = (settings.get("sms_to_number") or SMS_TO_NUMBER).strip()
     sms_mode = (settings.get("sms_mode") or SMS_MODE or "critical_only").lower()
+    ch_sms_on = bool(channel.get("sms_enabled", 1))
+    should_send_sms = False
     if sms_enabled and sms_to and sms_mode != "off" and notify_uids and not is_resolved:
-        should_send_sms = (
-            sms_mode == "all"
-            or (sms_mode == "critical_only" and severity == "critical")
-            or (sms_mode == "fallback" and sent == 0)
-        )
+        if sms_action == "suppress":
+            should_send_sms = False
+        elif sms_action == "force":
+            should_send_sms = True
+        elif ch_sms_on:
+            should_send_sms = (
+                sms_mode == "all"
+                or (sms_mode == "critical_only" and severity == "critical")
+                or (sms_mode == "fallback" and sent == 0)
+            )
+
+    # Maintenance (dry-run) mode: record what would have been sent, hold SMS & Signal
+    if maintenance and not is_resolved:
+        would: list[str] = []
         if should_send_sms:
-            sms_msg = format_alert_message(msg_tpl, alert, channel, max_msg=400)
-            ok, info = await send_sms(sms_msg, to_number=sms_to, settings=settings)
-            if not ok:
-                logger.warning("SMS send failed: %s", info)
+            would.append("SMS")
+        if should_send_signal:
+            would.append("Signal")
+        marker = f"maintenance:{','.join(would) if would else 'none'}"
+        with db_conn() as conn:
+            conn.execute("UPDATE alerts SET would_notify = ? WHERE id = ?", (marker, alert["id"]))
+            conn.commit()
+        alert["would_notify"] = marker
+        await sse_hub.broadcast("alert_update", alert, allowed_user_ids=allowed_uids)
+        return
+
+    # 3. Optional Signal backup
+    if should_send_signal:
+        sig_msg = format_alert_message(msg_tpl, alert, channel, max_msg=600)
+        ok, info = await send_signal_message(
+            settings.get("signal_api_url", ""),
+            settings.get("signal_sender_number", ""),
+            signal_recipients,
+            sig_msg,
+        )
+        if not ok:
+            logger.warning("Signal backup send failed: %s", info)
+
+    # 4. Optional SMS gateway
+    if should_send_sms:
+        sms_msg = format_alert_message(msg_tpl, alert, channel, max_msg=400)
+        ok, info = await send_sms(sms_msg, to_number=sms_to, settings=settings)
+        if not ok:
+            logger.warning("SMS send failed: %s", info)
 
 
 def prune_old_alerts() -> int:
@@ -556,6 +611,11 @@ def ingest_alert(
         if not ch:
             raise RuntimeError("No channels exist in database")
         ch_dict = dict(ch)
+
+        # Apply routing rule severity override before dedup/insert
+        rule = match_alert_rule(ch_dict["id"], title, message)
+        if rule and rule.get("override_severity") in SEVERITY_RANK:
+            severity = rule["override_severity"]
 
         # Auto-resolve existing open alert scoped to channel/source
         if status == "resolved" and external_key:
